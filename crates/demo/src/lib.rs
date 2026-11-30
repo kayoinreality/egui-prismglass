@@ -64,7 +64,7 @@ impl DemoApp {
             animate_orbs: false,
             prompt_input: "Synthesize adaptive liquid-glass tokens for high-DPI desktop apps"
                 .to_owned(),
-            last_action: "PrismGlass v0.4.0 — Prism Design Language, v0.4 Kit & GPU Liquid Glass"
+            last_action: "PrismGlass v0.4.1 — Prism Design Language, v0.4 Kit & GPU Liquid Glass"
                 .to_owned(),
             demo_slider_a: 22.0,
             demo_slider_b: 0.35,
