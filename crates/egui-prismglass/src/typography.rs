@@ -73,10 +73,126 @@ impl FontWeight {
     }
 }
 
+#[cfg(feature = "inter")]
+fn is_prism_font_key(name: &str) -> bool {
+    name.starts_with("prism-inter-")
+}
+
+#[cfg(feature = "inter")]
+fn prism_families_present(defs: &egui::FontDefinitions) -> bool {
+    FontWeight::ALL.iter().all(|w| {
+        defs.families
+            .get(&FontFamily::Name(w.family_name().into()))
+            .is_some_and(|list| !list.is_empty())
+            && defs
+                .families
+                .get(&FontFamily::Name(w.numeric_family_name().into()))
+                .is_some_and(|list| !list.is_empty())
+    })
+}
+
+#[cfg(feature = "inter")]
+fn prism_family_keys() -> [FontFamily; 6] {
+    [
+        FontFamily::Name(FontWeight::Regular.family_name().into()),
+        FontFamily::Name(FontWeight::Medium.family_name().into()),
+        FontFamily::Name(FontWeight::Semibold.family_name().into()),
+        FontFamily::Name(FontWeight::Regular.numeric_family_name().into()),
+        FontFamily::Name(FontWeight::Medium.numeric_family_name().into()),
+        FontFamily::Name(FontWeight::Semibold.numeric_family_name().into()),
+    ]
+}
+
+/// Ensures every `prism-*` and `prism-num-*` family inherits the non-Inter fallback fonts
+/// from [`FontFamily::Proportional`] (emoji, icon, and user-added CJK fonts), and detects
+/// if host code later overwrote fonts via [`Context::set_fonts`].
+#[cfg(feature = "inter")]
+struct PrismFontsPlugin;
+
+#[cfg(feature = "inter")]
+impl egui::Plugin for PrismFontsPlugin {
+    fn debug_name(&self) -> &'static str {
+        "egui_prismglass::PrismFontsPlugin"
+    }
+
+    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx();
+        let was_flagged = ctx
+            .data(|d| d.get_temp::<bool>(Id::NULL.with(FONTS_INSTALLED_ID)))
+            .unwrap_or(false);
+
+        let (present, needs_sync) = ctx.fonts(|fonts| {
+            let defs = fonts.definitions();
+            if !prism_families_present(defs) {
+                return (false, false);
+            }
+            let prop_fallbacks: Vec<&str> = defs
+                .families
+                .get(&FontFamily::Proportional)
+                .map(|list| {
+                    list.iter()
+                        .map(String::as_str)
+                        .filter(|name| !is_prism_font_key(name))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if prop_fallbacks.is_empty() {
+                return (true, false);
+            }
+            let missing_any = prism_family_keys().iter().any(|family| {
+                defs.families.get(family).is_some_and(|list| {
+                    prop_fallbacks
+                        .iter()
+                        .any(|fb| !list.iter().any(|existing| existing == fb))
+                })
+            });
+            (true, missing_any)
+        });
+
+        if !present {
+            if was_flagged {
+                ctx.data_mut(|d| d.insert_temp(Id::NULL.with(FONTS_INSTALLED_ID), false));
+                crate::prism::refresh_prism_text_styles_if_active(ctx);
+            }
+            return;
+        }
+
+        if !was_flagged {
+            ctx.data_mut(|d| d.insert_temp(Id::NULL.with(FONTS_INSTALLED_ID), true));
+        }
+
+        if needs_sync {
+            let mut defs = ctx.fonts(|fonts| fonts.definitions().clone());
+            let prop_fallbacks: Vec<String> = defs
+                .families
+                .get(&FontFamily::Proportional)
+                .map(|list| {
+                    list.iter()
+                        .filter(|name| !is_prism_font_key(name))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default();
+            for family in prism_family_keys() {
+                if let Some(list) = defs.families.get_mut(&family) {
+                    for fb in &prop_fallbacks {
+                        if !list.iter().any(|existing| existing == fb) {
+                            list.push(fb.clone());
+                        }
+                    }
+                }
+            }
+            ctx.set_fonts(defs);
+        }
+    }
+}
+
 /// Installs the bundled Inter typeface (three weights + tabular figures) into `ctx`.
 ///
 /// Inter becomes the primary proportional font, so plain `egui` labels pick it up too. Existing
-/// fonts are kept as fallbacks. Calling this more than once is cheap and has no effect.
+/// proportional fonts (including built-in emoji/icon fonts and any user-added CJK fonts) are
+/// automatically appended as fallbacks to every `prism-*` weight family. Calling this more than
+/// once is cheap and has no effect.
 ///
 /// Without the `inter` cargo feature this is a no-op and widgets keep using `egui`'s fonts.
 pub fn install_fonts(ctx: &Context) {
@@ -123,6 +239,8 @@ pub fn install_fonts(ctx: &Context) {
             ));
         }
         ctx.data_mut(|d| d.insert_temp(Id::NULL.with(FONTS_INSTALLED_ID), true));
+        ctx.add_plugin(PrismFontsPlugin);
+        crate::prism::refresh_prism_text_styles_if_active(ctx);
     }
     #[cfg(not(feature = "inter"))]
     {
@@ -130,10 +248,24 @@ pub fn install_fonts(ctx: &Context) {
     }
 }
 
-/// Returns `true` once [`install_fonts`] has registered the bundled Inter weights in `ctx`.
+/// Returns `true` when [`install_fonts`] has registered the bundled Inter weights in `ctx`
+/// and they have not been removed by a subsequent [`Context::set_fonts`] call.
 pub fn fonts_installed(ctx: &Context) -> bool {
-    ctx.data(|d| d.get_temp::<bool>(Id::NULL.with(FONTS_INSTALLED_ID)))
-        .unwrap_or(false)
+    let flagged = ctx
+        .data(|d| d.get_temp::<bool>(Id::NULL.with(FONTS_INSTALLED_ID)))
+        .unwrap_or(false);
+    if !flagged {
+        return false;
+    }
+    #[cfg(feature = "inter")]
+    if ctx.cumulative_pass_nr() > 0 {
+        let present = ctx.fonts(|fonts| prism_families_present(fonts.definitions()));
+        if !present {
+            ctx.data_mut(|d| d.insert_temp(Id::NULL.with(FONTS_INSTALLED_ID), false));
+            return false;
+        }
+    }
+    true
 }
 
 /// Returns a [`FontId`] for Inter at `size` and `weight`, or the default proportional font
@@ -201,5 +333,69 @@ mod tests {
             }
         });
         output.textures_delta.clear();
+    }
+
+    #[cfg(feature = "inter")]
+    #[test]
+    fn prism_families_inherit_proportional_fallbacks_and_detect_set_fonts_overwrite() {
+        let ctx = Context::default();
+        // Simulate an app (or `eframe`'s `default_fonts`) installing a fallback font (e.g. CJK/emoji)
+        // into `FontFamily::Proportional`.
+        ctx.add_font(FontInsert::new(
+            "app-fallback",
+            FontData::from_static(INTER_VARIABLE),
+            vec![InsertFontFamily {
+                family: FontFamily::Proportional,
+                priority: FontPriority::Lowest,
+            }],
+        ));
+        crate::PrismTheme::prism_dark().apply(&ctx);
+        install_fonts(&ctx);
+
+        // Installing fonts after applying a Prism theme should refresh Body to prism-400.
+        assert_eq!(
+            ctx.style_of(egui::Theme::Dark).text_styles[&egui::TextStyle::Body].family,
+            FontFamily::Name("prism-400".into())
+        );
+
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let defs = ui.ctx().fonts(|f| f.definitions().clone());
+            let prop_fallbacks: Vec<&String> = defs.families[&FontFamily::Proportional]
+                .iter()
+                .filter(|name| !is_prism_font_key(name))
+                .collect();
+            assert!(
+                prop_fallbacks
+                    .iter()
+                    .any(|name| name.as_str() == "app-fallback"),
+                "custom proportional fallback should exist: {prop_fallbacks:?}"
+            );
+            for family in prism_family_keys() {
+                let list = &defs.families[&family];
+                for fb in &prop_fallbacks {
+                    assert!(
+                        list.contains(fb),
+                        "family {family:?} missing fallback font {fb:?}: {list:?}"
+                    );
+                }
+            }
+        })
+        .drop_without_applying_deltas();
+
+        // Host code replacing FontDefinitions wipes custom `prism-*` families; PrismGlass must
+        // detect this cleanly and fall back to Proportional instead of rendering invisible glyphs.
+        ctx.set_fonts(egui::FontDefinitions::default());
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(!fonts_installed(ui.ctx()));
+            assert_eq!(
+                prism_font(ui.ctx(), 13.0, FontWeight::Medium).family,
+                FontFamily::Proportional
+            );
+            assert_eq!(
+                ui.ctx().style_of(egui::Theme::Dark).text_styles[&egui::TextStyle::Body].family,
+                FontFamily::Proportional
+            );
+        })
+        .drop_without_applying_deltas();
     }
 }

@@ -328,7 +328,8 @@ impl PrismTheme {
 
     /// Returns a copy of this Prism theme switched to another material
     /// ([`SurfaceStyle::Layered`] or [`SurfaceStyle::Frosted`]), keeping polarity, accent,
-    /// backdrop scene and blur setting. Classic themes are returned unchanged.
+    /// backdrop scene, blur setting, spacing, radius, and scale multipliers. Classic themes are
+    /// returned unchanged.
     #[must_use]
     pub fn with_material(self, style: SurfaceStyle) -> Self {
         if !self.surface_style.is_prism() || !style.is_prism() {
@@ -337,6 +338,17 @@ impl PrismTheme {
         let mut next = Self::prism(self.mode, style);
         next.backdrop_scene = self.backdrop_scene;
         next.real_blur_enabled = self.real_blur_enabled;
+        next.spacing = self.spacing;
+        next.radius = self.radius;
+        next.glass_opacity_scale = self.glass_opacity_scale;
+        next.specular_scale = self.specular_scale;
+        next.radius_scale = self.radius_scale;
+        next.prism_scale = self.prism_scale;
+        next.blur_radius_scale = self.blur_radius_scale;
+        next.refraction_scale = self.refraction_scale;
+        next.dispersion_scale = self.dispersion_scale;
+        next.vibrancy_scale = self.vibrancy_scale;
+        next.grain_scale = self.grain_scale;
         next.set_accent_palette(self.accent_palette);
         next
     }
@@ -421,21 +433,9 @@ impl PrismTheme {
 
         ctx.set_visuals(visuals);
 
-        let body = prism_font(ctx, 13.0, FontWeight::Regular);
-        let button = prism_font(ctx, 13.0, FontWeight::Medium);
-        let heading = prism_font(ctx, 20.0, FontWeight::Semibold);
-        let small = prism_font(ctx, 12.0, FontWeight::Regular);
         let spacing = self.spacing;
+        apply_prism_text_styles(ctx);
         ctx.all_styles_mut(|style| {
-            style.text_styles.insert(TextStyle::Body, body.clone());
-            style.text_styles.insert(TextStyle::Button, button.clone());
-            style
-                .text_styles
-                .insert(TextStyle::Heading, heading.clone());
-            style.text_styles.insert(TextStyle::Small, small.clone());
-            style
-                .text_styles
-                .insert(TextStyle::Monospace, egui::FontId::monospace(12.0));
             style.spacing.item_spacing = vec2(spacing.sm, spacing.sm);
             style.spacing.button_padding = vec2(spacing.md, 6.0);
             style.spacing.interact_size.y = 28.0;
@@ -443,6 +443,31 @@ impl PrismTheme {
             style.spacing.menu_margin = egui::Margin::same(4);
             style.interaction.selectable_labels = true;
         });
+    }
+}
+
+pub(crate) fn apply_prism_text_styles(ctx: &Context) {
+    let body = prism_font(ctx, 13.0, FontWeight::Regular);
+    let button = prism_font(ctx, 13.0, FontWeight::Medium);
+    let heading = prism_font(ctx, 20.0, FontWeight::Semibold);
+    let small = prism_font(ctx, 12.0, FontWeight::Regular);
+    ctx.all_styles_mut(|style| {
+        style.text_styles.insert(TextStyle::Body, body.clone());
+        style.text_styles.insert(TextStyle::Button, button.clone());
+        style
+            .text_styles
+            .insert(TextStyle::Heading, heading.clone());
+        style.text_styles.insert(TextStyle::Small, small.clone());
+        style
+            .text_styles
+            .insert(TextStyle::Monospace, egui::FontId::monospace(12.0));
+    });
+}
+
+#[cfg(feature = "inter")]
+pub(crate) fn refresh_prism_text_styles_if_active(ctx: &Context) {
+    if PrismTheme::from_ctx_opt(ctx).is_some_and(|theme| theme.surface_style.is_prism()) {
+        apply_prism_text_styles(ctx);
     }
 }
 
@@ -507,16 +532,37 @@ mod tests {
 
     #[test]
     fn with_material_switches_between_layered_and_frosted() {
-        let theme = PrismTheme::prism_dark()
-            .with_accent_palette(AccentPalette::Emerald)
-            .with_material(SurfaceStyle::Frosted);
+        let mut base = PrismTheme::prism_dark().with_accent_palette(AccentPalette::Emerald);
+        base.blur_radius_scale = 1.6;
+        base.radius_scale = 0.85;
+        base.glass_opacity_scale = 1.25;
+        base.vibrancy_scale = 1.4;
+        base.grain_scale = 0.5;
+        let theme = base.with_material(SurfaceStyle::Frosted);
         assert_eq!(theme.surface_style, SurfaceStyle::Frosted);
         assert_eq!(theme.mode, ThemeMode::Dark);
         assert_eq!(theme.accent_palette, AccentPalette::Emerald);
         assert_eq!(theme.palette.accent, AccentPalette::Emerald.prism(true));
+        assert_eq!(theme.blur_radius_scale, 1.6);
+        assert_eq!(theme.radius_scale, 0.85);
+        assert_eq!(theme.glass_opacity_scale, 1.25);
+        assert_eq!(theme.vibrancy_scale, 1.4);
+        assert_eq!(theme.grain_scale, 0.5);
 
         let classic = PrismTheme::onyx().with_material(SurfaceStyle::Frosted);
         assert_eq!(classic.surface_style, SurfaceStyle::Glass);
+    }
+
+    #[test]
+    fn applying_theme_syncs_egui_context_theme_polarity() {
+        let ctx = Context::default();
+        PrismTheme::prism_light().apply(&ctx);
+        assert_eq!(ctx.theme(), egui::Theme::Light);
+        assert!(!ctx.style_of(egui::Theme::Light).visuals.dark_mode);
+
+        PrismTheme::onyx().apply(&ctx);
+        assert_eq!(ctx.theme(), egui::Theme::Dark);
+        assert!(ctx.style_of(egui::Theme::Dark).visuals.dark_mode);
     }
 
     #[test]

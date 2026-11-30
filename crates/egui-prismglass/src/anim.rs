@@ -27,7 +27,11 @@ pub enum Easing {
 impl Easing {
     /// Evaluates the easing curve for normalized progress `t` in `0.0..=1.0`.
     pub fn apply(self, t: f32) -> f32 {
-        let t = t.clamp(0.0, 1.0);
+        let t = if t.is_finite() {
+            t.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         match self {
             Self::Linear => t,
             Self::EaseOutCubic => 1.0 - (1.0 - t).powi(3),
@@ -123,7 +127,7 @@ impl SpringState {
     /// Creates a new spring initialized at rest at `initial`.
     pub fn new(initial: f32) -> Self {
         Self {
-            value: initial,
+            value: if initial.is_finite() { initial } else { 0.0 },
             velocity: 0.0,
         }
     }
@@ -132,10 +136,35 @@ impl SpringState {
     ///
     /// Returns `true` if the spring is still in motion (caller should request repaint).
     pub fn step(&mut self, target: f32, dt: f32, config: SpringConfig) -> bool {
-        let dt = dt.clamp(0.0, 0.05);
+        if !target.is_finite() {
+            if !self.value.is_finite() {
+                self.value = 0.0;
+            }
+            self.velocity = 0.0;
+            return false;
+        }
+        if !self.value.is_finite()
+            || !self.velocity.is_finite()
+            || !config.stiffness.is_finite()
+            || !config.damping.is_finite()
+        {
+            self.value = target;
+            self.velocity = 0.0;
+            return false;
+        }
+
+        let precision = if config.precision.is_finite() {
+            config.precision.max(1e-6)
+        } else {
+            0.001
+        };
+        let dt = if dt.is_finite() {
+            dt.clamp(0.0, 0.05)
+        } else {
+            0.0
+        };
         if dt <= 0.0 {
-            return (target - self.value).abs() > config.precision
-                || self.velocity.abs() > config.precision;
+            return (target - self.value).abs() > precision || self.velocity.abs() > precision;
         }
 
         // Two sub-steps keep stiff springs rock-solid even at 30–60 FPS.
@@ -147,8 +176,13 @@ impl SpringState {
             self.value += self.velocity * sub_dt;
         }
 
-        let settled = (target - self.value).abs() <= config.precision
-            && self.velocity.abs() <= config.precision;
+        if !self.value.is_finite() || !self.velocity.is_finite() {
+            self.value = target;
+            self.velocity = 0.0;
+            return false;
+        }
+
+        let settled = (target - self.value).abs() <= precision && self.velocity.abs() <= precision;
         if settled {
             self.value = target;
             self.velocity = 0.0;
@@ -196,15 +230,32 @@ pub fn animate_tween(
     easing: Easing,
 ) -> f32 {
     let now = ctx.input(|i| i.time);
-    let duration = f64::from(duration_secs.max(0.001));
+    let duration = f64::from(if duration_secs.is_finite() {
+        duration_secs.max(0.001)
+    } else {
+        0.001
+    });
     let key = id.with("prism_tween");
+
+    if !target.is_finite() {
+        return ctx
+            .data(|d| d.get_temp::<TweenState>(key))
+            .map_or(0.0, |s| {
+                if s.current_value.is_finite() {
+                    s.current_value
+                } else {
+                    0.0
+                }
+            });
+    }
 
     let mut state = ctx
         .data(|d| d.get_temp::<TweenState>(key))
         .unwrap_or(TweenState {
             start_value: target,
             target_value: target,
-            start_time: now,
+            // Initialize already settled so a stationary tween does not request idle repaints on first frame.
+            start_time: now - duration,
             current_value: target,
         });
 
@@ -221,7 +272,7 @@ pub fn animate_tween(
 
     ctx.data_mut(|d| d.insert_temp(key, state));
 
-    if raw_t < 1.0 {
+    if (state.target_value - state.start_value).abs() > f32::EPSILON && raw_t < 1.0 {
         ctx.request_repaint();
     }
 
@@ -243,14 +294,20 @@ pub fn animate_hover(ctx: &Context, id: Id, hovered: bool) -> f32 {
 pub fn animate_pulse(ctx: &Context, cycles_per_sec: f32) -> f32 {
     let t = ctx.input(|i| i.time) as f32;
     ctx.request_repaint();
-    0.5 + 0.5 * (t * cycles_per_sec * std::f32::consts::TAU).sin()
+    let phase = t * cycles_per_sec * std::f32::consts::TAU;
+    if phase.is_finite() {
+        0.5 + 0.5 * phase.sin()
+    } else {
+        0.5
+    }
 }
 
 /// Computes a smooth repeating `0.0..=1.0` sweep phase (useful for skeleton shimmer effects).
 pub fn animate_shimmer(ctx: &Context, cycles_per_sec: f32) -> f32 {
     let t = ctx.input(|i| i.time) as f32;
     ctx.request_repaint();
-    (t * cycles_per_sec).fract()
+    let phase = (t * cycles_per_sec).rem_euclid(1.0);
+    if phase.is_finite() { phase } else { 0.0 }
 }
 
 /// Ergonomic animation helpers on [`egui::Context`].
@@ -294,6 +351,7 @@ mod tests {
         ] {
             assert!((easing.apply(0.0) - 0.0).abs() < 1e-4);
             assert!((easing.apply(1.0) - 1.0).abs() < 1e-4);
+            assert!(easing.apply(f32::NAN).is_finite());
         }
     }
 
@@ -310,5 +368,79 @@ mod tests {
         }
         assert!(!moving);
         assert!((spring.value - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn spring_recovers_from_nan_without_infinite_motion() {
+        let mut spring = SpringState::new(0.5);
+        assert!(!spring.step(f32::NAN, 1.0 / 60.0, SpringConfig::snappy()));
+        assert!(spring.value.is_finite());
+        assert!(spring.velocity.is_finite());
+
+        spring.value = f32::NAN;
+        spring.velocity = f32::INFINITY;
+        assert!(!spring.step(1.0, 1.0 / 60.0, SpringConfig::snappy()));
+        assert!((spring.value - 1.0).abs() < 1e-6);
+        assert!(spring.velocity.abs() < 1e-6);
+    }
+
+    #[test]
+    fn animate_tween_does_not_request_repaint_on_initial_stationary_frame() {
+        let ctx = Context::default();
+        // Run two warmup passes so egui's 2-frame startup initialization settles to idle.
+        for t in [0.0, 0.1] {
+            ctx.run_ui(
+                egui::RawInput {
+                    time: Some(t),
+                    ..Default::default()
+                },
+                |_| {},
+            )
+            .drop_without_applying_deltas();
+        }
+
+        let out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(1.0),
+                ..Default::default()
+            },
+            |ui| {
+                let v = animate_tween(
+                    ui.ctx(),
+                    Id::NULL.with("stationary"),
+                    1.0,
+                    0.5,
+                    Easing::EaseOutCubic,
+                );
+                assert!((v - 1.0).abs() < 1e-6);
+            },
+        );
+        let delay = out.viewport_output.values().next().unwrap().repaint_delay;
+        out.drop_without_applying_deltas();
+        assert_eq!(
+            delay,
+            std::time::Duration::MAX,
+            "stationary first-frame tween should not schedule repaints, got {delay:?}"
+        );
+    }
+
+    #[test]
+    fn animate_shimmer_stays_in_unit_range_for_negative_rates() {
+        let ctx = Context::default();
+        let out = ctx.run_ui(
+            egui::RawInput {
+                time: Some(1.25),
+                ..Default::default()
+            },
+            |ui| {
+                let phase = animate_shimmer(ui.ctx(), -1.0);
+                assert!(
+                    (0.0..1.0).contains(&phase),
+                    "reverse shimmer phase must be in [0, 1), got {phase}"
+                );
+                assert!((phase - 0.75).abs() < 1e-5);
+            },
+        );
+        out.drop_without_applying_deltas();
     }
 }

@@ -1,13 +1,13 @@
 # Benchmarks, Visual Regression & Memory Architecture
 
-`egui-prismglass` ships with **reproducible, zero-external-harness benchmarks** and a **12-test automated visual rendering & shader regression matrix** so every rendering change can be measured on your own hardware and verified in CI.
+`egui-prismglass` ships with **reproducible, zero-external-harness benchmarks** and an **18-test automated visual rendering & shader regression matrix** so every rendering change can be measured on your own hardware and verified in CI.
 
 ---
 
 ## 1. One-Command Reproduction
 
 ```bash
-# 1. Automated visual rendering, clipping, DPI, edge-artifact & shader regression matrix (12 tests)
+# 1. Automated visual rendering, clipping, DPI, edge-artifact & shader regression matrix (18 tests)
 cargo test -p egui-prismglass --features blur-wgpu --test visual_regression
 
 # Refresh golden PNG baselines after intentional visual upgrades:
