@@ -1,9 +1,10 @@
 //! Floating menus and popovers built on [`egui::Popup`]: [`GlassPopover`], [`GlassMenu`] and
 //! [`MenuItem`].
 //!
-//! Both paint the theme's floating glass (real GPU blur when available) instead of egui's
-//! default popup frame, and keep egui's behavior: click-to-toggle, close on click outside or
-//! `Esc`, keyboard navigation with the arrow keys, and hover-to-open submenus.
+//! Both paint the theme's floating glass (live framebuffer blur under `blur-glow`, or a
+//! translucent frosted glass overlay under `blur-wgpu` so underlying widgets remain visible)
+//! instead of egui's default popup frame, and keep egui's behavior: click-to-toggle, close on
+//! click outside or `Esc`, keyboard navigation with the arrow keys, and hover-to-open submenus.
 
 use egui::containers::menu::{MenuConfig, SubMenu};
 use egui::{

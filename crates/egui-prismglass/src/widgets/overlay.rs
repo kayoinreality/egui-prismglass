@@ -14,8 +14,11 @@ pub(crate) fn floating_tokens(theme: &PrismTheme, radius: Option<f32>) -> GlassS
     }
 }
 
-/// Lays out `add_contents` with `margin` and paints a floating glass surface behind it
-/// (real GPU blur when available, the frosted fallback otherwise).
+/// Lays out `add_contents` with `margin` and paints a floating glass surface behind it.
+///
+/// Uses `translucent_overlay` compositing so live `egui` widgets behind menus, popovers, modals,
+/// and toasts remain visible (alpha-blended lens on `blur-wgpu`, live-framebuffer grab blur on
+/// `blur-glow`, and frosted fallback on pure `egui`).
 pub(crate) fn glass_layer<R>(
     ui: &mut Ui,
     margin: Margin,

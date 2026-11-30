@@ -104,6 +104,16 @@ impl BackdropRequest {
         self.translucent_overlay = enabled;
         self
     }
+
+    /// Sets the visibility/presence multiplier (`0.0..=1.0`), e.g. from [`Ui::opacity`].
+    pub fn with_presence(mut self, presence: f32) -> Self {
+        self.presence = if presence.is_finite() {
+            presence.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        self
+    }
 }
 
 /// Reports whether real GPU backdrop blur is active or fallback glass rendering is used.
@@ -221,13 +231,19 @@ pub(crate) fn resolve_glass_surface_shapes_with_overlay(
     theme: &PrismTheme,
     translucent_overlay: bool,
 ) -> Vec<Shape> {
+    let opacity = ui.opacity();
+    if opacity <= 0.001 {
+        return Vec::new();
+    }
+
     if theme.real_blur_enabled
         && theme.surface_style.uses_backdrop()
         && tokens.blur_radius > 0.1
         && let Some(provider) = blur_provider(ui.ctx())
     {
         let req = BackdropRequest::from_tokens_with_mode(rect, tokens, theme.mode)
-            .with_translucent_overlay(translucent_overlay);
+            .with_translucent_overlay(translucent_overlay)
+            .with_presence(opacity);
         if let Some(shapes) = provider.render_glass_surface(ui, id, &req) {
             return shapes;
         }

@@ -18,7 +18,7 @@ struct BackdropUniforms {
     scene_id: u32,               // 0 = Studio Silk, 1 = Liquid Prism, 2 = Architectural Grid, 3 = Studio Neutral, 4 = None, 5 = Aurora
     is_dark: u32,
     target_is_srgb: u32,
-    _pad: u32,
+    pad: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: BackdropUniforms;
@@ -304,14 +304,23 @@ fn fs_blit(in: VsOut) -> @location(0) vec4<f32> {
         vec2<f32>(0.0),
         vec2<f32>(1.0),
     );
-    let sampled = textureSample(src_tex, src_sampler, local_uv).rgb;
+    let sampled = textureSampleLevel(src_tex, src_sampler, local_uv, 0.0).rgb;
     let neutral_bg = mix(u.canvas_top.rgb, u.canvas_bottom.rgb, clamp(in.uv.y, 0.0, 1.0));
     let linear_rgb = select(neutral_bg, sampled, inside);
+    let dither_srgb = (ign(in.pos.xy) - 0.5) / 255.0;
     if u.target_is_srgb == 1u {
-        return vec4<f32>(max(linear_rgb, vec3<f32>(0.0)), 1.0);
+        let clamped_lin = max(linear_rgb, vec3<f32>(0.0));
+        // `u.pad == 1u` flags screen blits to 8-bit sRGB targets; keep pure linear copy to Rgba16Float undithered.
+        if u.pad == 1u {
+            let linear_step = max(
+                vec3<f32>(1.0 / 12.92),
+                2.275 * pow(max(clamped_lin, vec3<f32>(0.0031308)), vec3<f32>(0.5833)),
+            );
+            return vec4<f32>(max(clamped_lin + linear_step * dither_srgb, vec3<f32>(0.0)), 1.0);
+        }
+        return vec4<f32>(clamped_lin, 1.0);
     }
     var gamma_rgb = gamma_from_linear_rgb(linear_rgb);
-    let dither = (ign(in.pos.xy) - 0.5) / 255.0;
-    gamma_rgb = clamp(gamma_rgb + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
+    gamma_rgb = clamp(gamma_rgb + vec3<f32>(dither_srgb), vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(gamma_rgb, 1.0);
 }

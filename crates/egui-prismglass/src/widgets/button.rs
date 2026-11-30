@@ -182,7 +182,7 @@ impl Widget for GlassButton {
         let min_size = self.min_size.unwrap_or(vec2(0.0, 34.0));
         let padding = vec2(16.0, 8.0);
 
-        let accessible_label = self.text.text().to_owned();
+        let accessible_label = self.accessible_label();
         let icon_slot = self.icon_slot();
 
         let font_id = FontId::proportional(self.font_size);
@@ -704,6 +704,18 @@ impl GlassButton {
         }
     }
 
+    fn accessible_label(&self) -> String {
+        let text = self.text.text();
+        if !text.is_empty() {
+            return text.to_owned();
+        }
+        match &self.icon {
+            Some(ButtonIcon::Vector(icon)) => icon.name().to_owned(),
+            Some(ButtonIcon::Glyph(glyph)) => glyph.clone(),
+            None => String::new(),
+        }
+    }
+
     /// Prism-style rendering: flat fills, hairline borders, Inter Medium labels.
     fn prism_ui(self, ui: &mut Ui, theme: &PrismTheme) -> Response {
         use super::prism_paint::{control_colors, drop_shadow, fill, shade, top_highlight};
@@ -711,7 +723,7 @@ impl GlassButton {
 
         let enabled = self.enabled && ui.is_enabled();
         let font_id = prism_font(ui.ctx(), self.font_size, FontWeight::Medium);
-        let accessible_label = self.text.text().to_owned();
+        let accessible_label = self.accessible_label();
         let icon_slot = self.icon_slot();
         let galley = self.layout_label(ui, font_id, enabled);
         let min_size = self.min_size.unwrap_or(vec2(0.0, 32.0));

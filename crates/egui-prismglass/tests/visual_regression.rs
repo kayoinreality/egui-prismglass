@@ -241,7 +241,12 @@ fn render_fixture(
                 );
                 installed = true;
             }
-            paint_prism_backdrop_ui(ui, ui.max_rect(), &theme, 0.0, 1.0);
+            let backdrop_rect = if theme.surface_style == egui_prismglass::SurfaceStyle::Minimal {
+                ui.max_rect()
+            } else {
+                ui.ctx().content_rect()
+            };
+            paint_prism_backdrop_ui(ui, backdrop_rect, &theme, 0.0, 1.0);
             draw_cards(ui, &theme);
         });
     harness.step();
@@ -780,7 +785,7 @@ fn screen_boundary_cards_have_no_edge_artifacts() {
                 provider.set_external_backdrop_rgba8(width, height, sky.clone());
                 installed = true;
             }
-            paint_prism_backdrop_ui(ui, ui.max_rect(), &theme, 0.0, 1.0);
+            paint_prism_backdrop_ui(ui, ui.ctx().content_rect(), &theme, 0.0, 1.0);
 
             let mut tokens = theme
                 .surface(GlassElevation::Floating)
@@ -1543,7 +1548,7 @@ fn render_fixture_steps(
                 installed = true;
             }
             ui.ctx().set_prism_theme(theme.clone());
-            paint_prism_backdrop_ui(ui, ui.max_rect(), &theme, 0.0, 1.0);
+            paint_prism_backdrop_ui(ui, ui.ctx().content_rect(), &theme, 0.0, 1.0);
             draw(ui, &theme);
         });
     for _ in 0..steps {

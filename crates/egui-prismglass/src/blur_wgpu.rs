@@ -35,11 +35,12 @@
     clippy::cast_sign_loss
 )]
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 
 use bytemuck::{Pod, Zeroable};
-use egui::{Color32, Context, Id, Rect, Shape, Ui};
+use egui::{Color32, Context, Id, Rect, Shape, Ui, ViewportId};
 pub use egui_wgpu::wgpu;
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
 
@@ -53,10 +54,67 @@ const LIQUID_GLASS_WGSL: &str = include_str!("shaders/liquid_glass_composite.wgs
 
 const PYRAMID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
+/// Screen render-pass target configuration for [`WgpuBlurProvider`].
+///
+/// Match these fields to the `egui-wgpu` renderer options (for example `eframe::NativeOptions`
+/// `multisampling` and `depth_buffer`) so the screen-pass pipelines never fail `wgpu` attachment
+/// validation when MSAA or a depth/stencil attachment is enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WgpuBlurOptions {
+    /// Color attachment texture format of the main `egui-wgpu` render pass.
+    pub target_format: wgpu::TextureFormat,
+    /// Multisample anti-aliasing sample count (`0` or `1` disables MSAA).
+    pub msaa_samples: u32,
+    /// Optional depth/stencil attachment format of the main `egui-wgpu` render pass.
+    pub depth_stencil_format: Option<wgpu::TextureFormat>,
+}
+
+impl WgpuBlurOptions {
+    /// Creates options targeting `target_format` with MSAA disabled (`1` sample) and no depth buffer.
+    #[must_use]
+    pub const fn new(target_format: wgpu::TextureFormat) -> Self {
+        Self {
+            target_format,
+            msaa_samples: 1,
+            depth_stencil_format: None,
+        }
+    }
+
+    /// Sets the MSAA sample count (`0` or `1` disables MSAA; e.g. `4` for 4× MSAA).
+    #[must_use]
+    pub const fn with_msaa_samples(mut self, msaa_samples: u32) -> Self {
+        self.msaa_samples = if msaa_samples <= 1 { 1 } else { msaa_samples };
+        self
+    }
+
+    /// Sets the optional depth/stencil attachment format of the host `egui-wgpu` render pass.
+    #[must_use]
+    pub const fn with_depth_stencil_format(
+        mut self,
+        depth_stencil_format: Option<wgpu::TextureFormat>,
+    ) -> Self {
+        self.depth_stencil_format = depth_stencil_format;
+        self
+    }
+
+    const fn normalized(self) -> Self {
+        Self {
+            target_format: self.target_format,
+            msaa_samples: if self.msaa_samples <= 1 {
+                1
+            } else {
+                self.msaa_samples
+            },
+            depth_stencil_format: self.depth_stencil_format,
+        }
+    }
+}
+
 /// Installs a [`WgpuBlurProvider`] configured from an `eframe` / `egui-wgpu` [`egui_wgpu::RenderState`].
 ///
 /// Returns the shared provider handle so callers can optionally upload external backdrop images
-/// via [`WgpuBlurProvider::set_external_backdrop_rgba8`].
+/// via [`WgpuBlurProvider::set_external_backdrop_rgba8`], or configure MSAA / depth-stencil via
+/// [`WgpuBlurProvider::set_msaa_samples`] and [`WgpuBlurProvider::set_depth_stencil_format`].
 pub fn install(ctx: &Context, render_state: &egui_wgpu::RenderState) -> Arc<WgpuBlurProvider> {
     let provider = Arc::new(WgpuBlurProvider::from_render_state(render_state));
     set_blur_provider(ctx, provider.clone());
@@ -72,7 +130,13 @@ pub fn install_with_format(
     ctx: &Context,
     target_format: wgpu::TextureFormat,
 ) -> Arc<WgpuBlurProvider> {
-    let provider = Arc::new(WgpuBlurProvider::new(target_format));
+    install_with_options(ctx, WgpuBlurOptions::new(target_format))
+}
+
+/// Installs a [`WgpuBlurProvider`] with full screen render-pass [`WgpuBlurOptions`]
+/// (target format, MSAA sample count, and optional depth/stencil attachment format).
+pub fn install_with_options(ctx: &Context, options: WgpuBlurOptions) -> Arc<WgpuBlurProvider> {
+    let provider = Arc::new(WgpuBlurProvider::with_options(options));
     set_blur_provider(ctx, provider.clone());
     provider
 }
@@ -198,12 +262,12 @@ struct ExternalGpuTexture {
 }
 
 struct SharedBackdropState {
-    target_format: wgpu::TextureFormat,
+    options: WgpuBlurOptions,
     params: BackdropParams,
     external_image: Option<ExternalBackdropImage>,
     external_gpu_texture: Option<ExternalGpuTexture>,
     external_region_points: Option<Rect>,
-    last_backdrop_render_frame: Option<u64>,
+    last_backdrop_render_frame: HashMap<ViewportId, u64>,
     next_generation: u64,
     cache_epoch: u64,
     metrics: WgpuBlurMetrics,
@@ -215,17 +279,23 @@ pub struct WgpuBlurProvider {
 }
 
 impl WgpuBlurProvider {
-    /// Creates a new provider targeting `target_format`.
+    /// Creates a new provider targeting `target_format` (MSAA disabled, no depth/stencil).
     #[must_use]
     pub fn new(target_format: wgpu::TextureFormat) -> Self {
+        Self::with_options(WgpuBlurOptions::new(target_format))
+    }
+
+    /// Creates a new provider with explicit screen render-pass [`WgpuBlurOptions`].
+    #[must_use]
+    pub fn with_options(options: WgpuBlurOptions) -> Self {
         Self {
             shared: Arc::new(RwLock::new(SharedBackdropState {
-                target_format,
+                options: options.normalized(),
                 params: BackdropParams::default(),
                 external_image: None,
                 external_gpu_texture: None,
                 external_region_points: None,
-                last_backdrop_render_frame: None,
+                last_backdrop_render_frame: HashMap::new(),
                 next_generation: 1,
                 cache_epoch: 0,
                 metrics: WgpuBlurMetrics::default(),
@@ -237,6 +307,23 @@ impl WgpuBlurProvider {
     #[must_use]
     pub fn from_render_state(render_state: &egui_wgpu::RenderState) -> Self {
         Self::new(render_state.target_format)
+    }
+
+    /// Updates the MSAA sample count expected by the host `egui-wgpu` screen render pass.
+    pub fn set_msaa_samples(&self, msaa_samples: u32) {
+        if let Ok(mut state) = self.shared.write() {
+            state.options = state.options.with_msaa_samples(msaa_samples);
+        }
+    }
+
+    /// Updates the optional depth/stencil attachment format expected by the host `egui-wgpu`
+    /// screen render pass.
+    pub fn set_depth_stencil_format(&self, depth_stencil_format: Option<wgpu::TextureFormat>) {
+        if let Ok(mut state) = self.shared.write() {
+            state.options = state
+                .options
+                .with_depth_stencil_format(depth_stencil_format);
+        }
     }
 
     /// Returns a snapshot of live GPU memory, texture-reuse, and cache telemetry.
@@ -256,7 +343,10 @@ impl WgpuBlurProvider {
     ///
     /// `rgba8.len()` must equal `width * height * 4`. Invalid buffers are ignored.
     pub fn set_external_backdrop_rgba8(&self, width: u32, height: u32, rgba8: Vec<u8>) {
-        if width == 0 || height == 0 || rgba8.len() != (width as usize) * (height as usize) * 4 {
+        let expected_len = (width as usize)
+            .checked_mul(height as usize)
+            .and_then(|px| px.checked_mul(4));
+        if width == 0 || height == 0 || expected_len != Some(rgba8.len()) {
             return;
         }
         if let Ok(mut state) = self.shared.write() {
@@ -277,10 +367,13 @@ impl WgpuBlurProvider {
     /// CPU readback.
     ///
     /// The underlying texture must have [`wgpu::TextureUsages::TEXTURE_BINDING`] and a filterable
-    /// float color format (e.g., `Rgba8UnormSrgb`, `Rgba8Unorm`, `Bgra8UnormSrgb`, `Rgba16Float`).
-    /// Combine with [`Self::set_external_backdrop_region`] to map the texture to a sub-rectangle
-    /// (like a 16:9 Stage viewport). If you update the texture contents in place without calling
-    /// this method again, call [`Self::invalidate_backdrop_cache`] each frame it changes.
+    /// format that yields **linear** values when sampled (e.g., `Rgba8UnormSrgb`,
+    /// `Bgra8UnormSrgb`, or `Rgba16Float`; sampling a non-sRGB `Rgba8Unorm` texture containing
+    /// gamma-encoded sRGB bytes directly into the linear `Rgba16Float` blur pyramid will double
+    /// the gamma curve). Combine with [`Self::set_external_backdrop_region`] to map the texture
+    /// to a sub-rectangle (like a 16:9 Stage viewport). If you update the texture contents in
+    /// place without calling this method again, call [`Self::invalidate_backdrop_cache`] each
+    /// frame it changes.
     pub fn set_external_backdrop_texture(&self, view: wgpu::TextureView) {
         if let Ok(mut state) = self.shared.write() {
             let generation = state.next_generation;
@@ -341,16 +434,20 @@ impl BackdropBlurProvider for WgpuBlurProvider {
         }
 
         let frame_id = ui.ctx().cumulative_frame_nr();
+        let viewport_id = ui.ctx().viewport_id();
         let params = BackdropParams::from_theme(theme, time_secs, intensity);
         if let Ok(mut state) = self.shared.write() {
             state.params = params.clone();
-            state.last_backdrop_render_frame = Some(frame_id);
+            state
+                .last_backdrop_render_frame
+                .insert(viewport_id, frame_id);
         }
 
         let callback = BackdropPaintCallback {
             shared: Arc::clone(&self.shared),
             params,
             frame_id,
+            viewport_id,
         };
         ui.painter()
             .add(Callback::new_paint_callback(rect, callback));
@@ -363,14 +460,22 @@ impl BackdropBlurProvider for WgpuBlurProvider {
         _id: Id,
         request: &BackdropRequest,
     ) -> Option<Vec<Shape>> {
-        if request.rect.width() <= 0.0 || request.rect.height() <= 0.0 {
+        if request.rect.width() <= 0.0 || request.rect.height() <= 0.0 || request.presence <= 0.001
+        {
             return Some(Vec::new());
         }
 
         let frame_id = ui.ctx().cumulative_frame_nr();
+        let viewport_id = ui.ctx().viewport_id();
         let (has_region, is_overlay) = self.shared.read().map_or((false, true), |s| {
             let has_external = s.external_image.is_some() || s.external_gpu_texture.is_some();
-            let has_backdrop = has_external || s.last_backdrop_render_frame == Some(frame_id);
+            // Accept both the current frame and the immediately preceding frame so widgets painted
+            // before `CentralPanel` (e.g. `SidePanel::left`) still receive the grounded backdrop
+            // shadow tier rather than switching to the thin overlay shadow on every frame.
+            let has_backdrop = has_external
+                || s.last_backdrop_render_frame
+                    .get(&viewport_id)
+                    .is_some_and(|&f| f == frame_id || f.saturating_add(1) == frame_id);
             (
                 s.external_region_points.is_some(),
                 request.translucent_overlay || !has_backdrop,
@@ -430,6 +535,7 @@ impl BackdropBlurProvider for WgpuBlurProvider {
             shared: Arc::clone(&self.shared),
             request: *request,
             frame_id,
+            viewport_id,
             slot_index: AtomicU32::new(u32::MAX),
         };
         shapes.push(Shape::Callback(Callback::new_paint_callback(
@@ -493,7 +599,7 @@ impl GlassCardUniforms {
         screen: &ScreenDescriptor,
         target_is_srgb: bool,
     ) -> Self {
-        let ppp = screen.pixels_per_point.max(1.0);
+        let ppp = screen.pixels_per_point.max(0.01);
         let min_x = req.rect.min.x * ppp;
         let min_y = req.rect.min.y * ppp;
         let width = req.rect.width() * ppp;
@@ -535,6 +641,30 @@ impl GlassCardUniforms {
     }
 }
 
+/// Computes `viewport ∩ clip_rect ∩ screen` in physical top-left scissor pixels.
+fn intersect_scissor(info: &egui::PaintCallbackInfo) -> Option<[u32; 4]> {
+    let vp = info.viewport_in_pixels();
+    let clip = info.clip_rect_in_pixels();
+    let sw = i32::try_from(info.screen_size_px[0]).unwrap_or(i32::MAX);
+    let sh = i32::try_from(info.screen_size_px[1]).unwrap_or(i32::MAX);
+    let x0 = vp.left_px.max(clip.left_px).max(0);
+    let y0 = vp.top_px.max(clip.top_px).max(0);
+    let x1 = vp
+        .left_px
+        .saturating_add(vp.width_px)
+        .min(clip.left_px.saturating_add(clip.width_px))
+        .min(sw);
+    let y1 = vp
+        .top_px
+        .saturating_add(vp.height_px)
+        .min(clip.top_px.saturating_add(clip.height_px))
+        .min(sh);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some([x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
+}
+
 // ---------------------------------------------------------------------------
 // Paint Callbacks
 // ---------------------------------------------------------------------------
@@ -543,6 +673,7 @@ struct BackdropPaintCallback {
     shared: Arc<RwLock<SharedBackdropState>>,
     params: BackdropParams,
     frame_id: u64,
+    viewport_id: ViewportId,
 }
 
 impl CallbackTrait for BackdropPaintCallback {
@@ -554,17 +685,20 @@ impl CallbackTrait for BackdropPaintCallback {
         egui_encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let target_format = self
+        let options = self
             .shared
             .read()
-            .map_or(wgpu::TextureFormat::Rgba8Unorm, |s| s.target_format);
-        let engine = ensure_engine(device, target_format, callback_resources);
-        engine.backdrop_active_frame_id = Some(self.frame_id);
+            .map_or(WgpuBlurOptions::new(wgpu::TextureFormat::Rgba8Unorm), |s| {
+                s.options
+            });
+        let engine = ensure_engine(device, options, callback_resources);
+        engine.mark_backdrop_active(device, self.viewport_id, self.frame_id);
         engine.prepare_frame_pyramid(
             device,
             queue,
             screen_descriptor,
             egui_encoder,
+            self.viewport_id,
             self.frame_id,
             &self.params,
             &self.shared,
@@ -578,10 +712,16 @@ impl CallbackTrait for BackdropPaintCallback {
         render_pass: &mut wgpu::RenderPass<'static>,
         callback_resources: &CallbackResources,
     ) {
+        let Some([sx, sy, sw, sh]) = intersect_scissor(&info) else {
+            return;
+        };
         let Some(engine) = callback_resources.get::<WgpuBlurEngine>() else {
             return;
         };
-        let Some(pyramid) = engine.pyramid.as_ref() else {
+        let Some(vp) = engine.viewports.get(&self.viewport_id) else {
+            return;
+        };
+        let Some(pyramid) = vp.pyramid.as_ref() else {
             return;
         };
 
@@ -593,8 +733,9 @@ impl CallbackTrait for BackdropPaintCallback {
             0.0,
             1.0,
         );
+        render_pass.set_scissor_rect(sx, sy, sw, sh);
         render_pass.set_pipeline(&engine.blit_screen_pipeline);
-        render_pass.set_bind_group(0, &engine.backdrop_uniform_bg, &[]);
+        render_pass.set_bind_group(0, &vp.backdrop_uniform_bg, &[]);
         render_pass.set_bind_group(1, &pyramid.blit_source_bg, &[]);
         render_pass.draw(0..3, 0..1);
     }
@@ -604,6 +745,7 @@ struct GlassSurfaceCallback {
     shared: Arc<RwLock<SharedBackdropState>>,
     request: BackdropRequest,
     frame_id: u64,
+    viewport_id: ViewportId,
     slot_index: AtomicU32,
 }
 
@@ -616,42 +758,46 @@ impl CallbackTrait for GlassSurfaceCallback {
         egui_encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        let (target_format, fallback_params, has_external) = self.shared.read().map_or_else(
+        let (options, fallback_params, has_external) = self.shared.read().map_or_else(
             |_| {
                 (
-                    wgpu::TextureFormat::Rgba8Unorm,
+                    WgpuBlurOptions::new(wgpu::TextureFormat::Rgba8Unorm),
                     BackdropParams::default(),
                     false,
                 )
             },
             |s| {
                 (
-                    s.target_format,
+                    s.options,
                     s.params.clone(),
                     s.external_image.is_some() || s.external_gpu_texture.is_some(),
                 )
             },
         );
-        let engine = ensure_engine(device, target_format, callback_resources);
+        let engine = ensure_engine(device, options, callback_resources);
         if has_external {
-            engine.backdrop_active_frame_id = Some(self.frame_id);
+            engine.mark_backdrop_active(device, self.viewport_id, self.frame_id);
             engine.prepare_frame_pyramid(
                 device,
                 queue,
                 screen_descriptor,
                 egui_encoder,
+                self.viewport_id,
                 self.frame_id,
                 &fallback_params,
                 &self.shared,
             );
+        } else if engine.external.is_some() {
+            // Release cleared external texture VRAM immediately even when no backdrop pass runs.
+            engine.external = None;
         }
 
         let uniforms = GlassCardUniforms::from_request(
             &self.request,
             screen_descriptor,
-            engine.target_format.is_srgb(),
+            engine.options.target_format.is_srgb(),
         );
-        let slot = engine.push_card(self.frame_id, uniforms);
+        let slot = engine.push_card(device, self.viewport_id, self.frame_id, uniforms);
         self.slot_index.store(slot, Ordering::Relaxed);
         Vec::new()
     }
@@ -664,7 +810,7 @@ impl CallbackTrait for GlassSurfaceCallback {
         callback_resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         if let Some(engine) = callback_resources.get_mut::<WgpuBlurEngine>() {
-            engine.flush_cards_to_gpu(device, queue, self.frame_id, &self.shared);
+            engine.flush_cards_to_gpu(device, queue, self.viewport_id, self.frame_id, &self.shared);
         }
         Vec::new()
     }
@@ -682,11 +828,14 @@ impl CallbackTrait for GlassSurfaceCallback {
         let Some(engine) = callback_resources.get::<WgpuBlurEngine>() else {
             return;
         };
-        if (slot as usize) >= engine.uploaded_card_count {
+        let Some(vp) = engine.viewports.get(&self.viewport_id) else {
+            return;
+        };
+        if (slot as usize) >= vp.uploaded_card_count {
             return;
         }
 
-        let composite_bg = engine
+        let composite_bg = vp
             .pyramid
             .as_ref()
             .map_or(&engine.dummy_composite_bg, |p| &p.composite_bg);
@@ -701,7 +850,7 @@ impl CallbackTrait for GlassSurfaceCallback {
             1.0,
         );
         render_pass.set_pipeline(&engine.glass_pipeline);
-        render_pass.set_bind_group(0, &engine.card_uniform_bg, &[dynamic_offset]);
+        render_pass.set_bind_group(0, &vp.card_uniform_bg, &[dynamic_offset]);
         render_pass.set_bind_group(1, composite_bg, &[]);
         render_pass.draw(0..6, 0..1);
     }
@@ -780,11 +929,99 @@ struct UploadedExternal {
     bind_group: wgpu::BindGroup,
 }
 
+/// Per-viewport mutable GPU resources (allows multiple `egui` viewports with distinct sizes
+/// and overlapping frame IDs to render independently without stomping each other's pyramids
+/// or dynamic card buffers).
+struct ViewportGpuState {
+    backdrop_uniform_buf: wgpu::Buffer,
+    backdrop_uniform_bg: wgpu::BindGroup,
+    copy_linear_uniform_buf: wgpu::Buffer,
+    copy_linear_uniform_bg: wgpu::BindGroup,
+    pyramid: Option<BlurPyramid>,
+    last_backdrop_key: Option<BackdropCacheKey>,
+    card_capacity: usize,
+    card_uniform_buf: wgpu::Buffer,
+    card_uniform_bg: wgpu::BindGroup,
+    staged_cards: Vec<GlassCardUniforms>,
+    staged_bytes: Vec<u8>,
+    uploaded_card_count: usize,
+    backdrop_active_frame_id: Option<u64>,
+    pyramid_frame_id: Option<u64>,
+    cards_frame_id: Option<u64>,
+    flushed_frame_id: Option<u64>,
+    last_seen_frame_id: u64,
+}
+
+impl ViewportGpuState {
+    fn new(
+        device: &wgpu::Device,
+        backdrop_uniform_bgl: &wgpu::BindGroupLayout,
+        card_uniform_bgl: &wgpu::BindGroupLayout,
+        card_stride: u32,
+        frame_id: u64,
+    ) -> Self {
+        let backdrop_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("prismglass_backdrop_uniform_buf"),
+            size: std::mem::size_of::<BackdropUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let backdrop_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("prismglass_backdrop_uniform_bg"),
+            layout: backdrop_uniform_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: backdrop_uniform_buf.as_entire_binding(),
+            }],
+        });
+
+        let copy_linear_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("prismglass_copy_linear_uniform_buf"),
+            size: std::mem::size_of::<BackdropUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let copy_linear_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("prismglass_copy_linear_uniform_bg"),
+            layout: backdrop_uniform_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: copy_linear_uniform_buf.as_entire_binding(),
+            }],
+        });
+
+        let card_capacity = 32;
+        let (card_uniform_buf, card_uniform_bg) =
+            create_card_buffer(device, card_uniform_bgl, card_stride, card_capacity);
+
+        Self {
+            backdrop_uniform_buf,
+            backdrop_uniform_bg,
+            copy_linear_uniform_buf,
+            copy_linear_uniform_bg,
+            pyramid: None,
+            last_backdrop_key: None,
+            card_capacity,
+            card_uniform_buf,
+            card_uniform_bg,
+            staged_cards: Vec::with_capacity(card_capacity),
+            staged_bytes: Vec::with_capacity(card_capacity * (card_stride as usize)),
+            uploaded_card_count: 0,
+            backdrop_active_frame_id: None,
+            pyramid_frame_id: None,
+            cards_frame_id: None,
+            flushed_frame_id: None,
+            last_seen_frame_id: frame_id,
+        }
+    }
+}
+
 struct WgpuBlurEngine {
-    target_format: wgpu::TextureFormat,
+    options: WgpuBlurOptions,
     sampler: wgpu::Sampler,
 
     // Layouts
+    backdrop_uniform_bgl: wgpu::BindGroupLayout,
     single_tex_bgl: wgpu::BindGroupLayout,
     kawase_bgl: wgpu::BindGroupLayout,
     composite_tex_bgl: wgpu::BindGroupLayout,
@@ -798,35 +1035,16 @@ struct WgpuBlurEngine {
     kawase_up_pipeline: wgpu::RenderPipeline,
     glass_pipeline: wgpu::RenderPipeline,
 
-    // Backdrop uniforms (screen blit + procedural generator)
-    backdrop_uniform_buf: wgpu::Buffer,
-    backdrop_uniform_bg: wgpu::BindGroup,
-    copy_linear_uniform_buf: wgpu::Buffer,
-    copy_linear_uniform_bg: wgpu::BindGroup,
-
     // Tiny 1x1 fallback bind group used when rendering Translucent Overlay glass with 0 pyramid VRAM.
     _dummy_tex: RenderTarget,
     dummy_composite_bg: wgpu::BindGroup,
 
-    // Pyramid & external texture caches
-    pyramid: Option<BlurPyramid>,
+    // External texture cache (shared across viewports)
     external: Option<UploadedExternal>,
-    last_backdrop_key: Option<BackdropCacheKey>,
 
-    // Per-frame dynamic card uniforms
+    // Per-viewport pyramids, uniforms, and dynamic card staging buffers
     card_stride: u32,
-    card_capacity: usize,
-    card_uniform_buf: wgpu::Buffer,
-    card_uniform_bg: wgpu::BindGroup,
-    staged_cards: Vec<GlassCardUniforms>,
-    staged_bytes: Vec<u8>,
-    uploaded_card_count: usize,
-
-    // Per-frame deduplication
-    backdrop_active_frame_id: Option<u64>,
-    pyramid_frame_id: Option<u64>,
-    cards_frame_id: Option<u64>,
-    flushed_frame_id: Option<u64>,
+    viewports: HashMap<ViewportId, ViewportGpuState>,
 
     // Telemetry counters
     metrics: WgpuBlurMetrics,
@@ -834,14 +1052,15 @@ struct WgpuBlurEngine {
 
 fn ensure_engine<'a>(
     device: &wgpu::Device,
-    target_format: wgpu::TextureFormat,
+    options: WgpuBlurOptions,
     resources: &'a mut CallbackResources,
 ) -> &'a mut WgpuBlurEngine {
+    let options = options.normalized();
     let needs_recreate = resources
         .get::<WgpuBlurEngine>()
-        .is_none_or(|engine| engine.target_format != target_format);
+        .is_none_or(|engine| engine.options != options);
     if needs_recreate {
-        resources.insert(WgpuBlurEngine::new(device, target_format));
+        resources.insert(WgpuBlurEngine::new(device, options));
     }
     resources
         .get_mut::<WgpuBlurEngine>()
@@ -850,7 +1069,8 @@ fn ensure_engine<'a>(
 
 impl WgpuBlurEngine {
     #[allow(clippy::too_many_lines)]
-    fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+    fn new(device: &wgpu::Device, options: WgpuBlurOptions) -> Self {
+        let options = options.normalized();
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("prismglass_linear_sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -1000,6 +1220,7 @@ impl WgpuBlurEngine {
             immediate_size: 0,
         });
 
+        let offscreen_target = WgpuBlurOptions::new(PYRAMID_FORMAT);
         let generate_backdrop_pipeline = create_simple_pipeline(
             device,
             "prismglass_generate_backdrop",
@@ -1007,7 +1228,7 @@ impl WgpuBlurEngine {
             &backdrop_shader,
             "vs_fullscreen",
             "fs_generate",
-            PYRAMID_FORMAT,
+            offscreen_target,
             None,
         );
         let copy_external_pipeline = create_simple_pipeline(
@@ -1017,7 +1238,7 @@ impl WgpuBlurEngine {
             &backdrop_shader,
             "vs_fullscreen",
             "fs_blit",
-            PYRAMID_FORMAT,
+            offscreen_target,
             None,
         );
         let blit_screen_pipeline = create_simple_pipeline(
@@ -1027,7 +1248,7 @@ impl WgpuBlurEngine {
             &backdrop_shader,
             "vs_fullscreen",
             "fs_blit",
-            target_format,
+            options,
             None,
         );
         let kawase_down_pipeline = create_simple_pipeline(
@@ -1037,7 +1258,7 @@ impl WgpuBlurEngine {
             &kawase_down_shader,
             "vs_main",
             "fs_main",
-            PYRAMID_FORMAT,
+            offscreen_target,
             None,
         );
         let kawase_up_pipeline = create_simple_pipeline(
@@ -1047,7 +1268,7 @@ impl WgpuBlurEngine {
             &kawase_up_shader,
             "vs_main",
             "fs_main",
-            PYRAMID_FORMAT,
+            offscreen_target,
             None,
         );
         let glass_pipeline = create_simple_pipeline(
@@ -1057,47 +1278,13 @@ impl WgpuBlurEngine {
             &glass_shader,
             "vs_main",
             "fs_main",
-            target_format,
+            options,
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
-
-        let backdrop_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("prismglass_backdrop_uniform_buf"),
-            size: std::mem::size_of::<BackdropUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let backdrop_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("prismglass_backdrop_uniform_bg"),
-            layout: &backdrop_uniform_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: backdrop_uniform_buf.as_entire_binding(),
-            }],
-        });
-
-        // Static uniform with `target_is_srgb = 1` for linear-to-linear external texture copy.
-        let copy_linear_uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("prismglass_copy_linear_uniform_buf"),
-            size: std::mem::size_of::<BackdropUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let copy_linear_uniform_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("prismglass_copy_linear_uniform_bg"),
-            layout: &backdrop_uniform_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: copy_linear_uniform_buf.as_entire_binding(),
-            }],
-        });
 
         let align = device.limits().min_uniform_buffer_offset_alignment.max(256);
         let raw_size = std::mem::size_of::<GlassCardUniforms>() as u32;
         let card_stride = raw_size.div_ceil(align) * align;
-        let card_capacity = 32;
-        let (card_uniform_buf, card_uniform_bg) =
-            create_card_buffer(device, &card_uniform_bgl, card_stride, card_capacity);
 
         let dummy_tex = RenderTarget::new(device, 1, 1, "prismglass_dummy_1x1");
         let dummy_composite_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1124,8 +1311,9 @@ impl WgpuBlurEngine {
         });
 
         Self {
-            target_format,
+            options,
             sampler,
+            backdrop_uniform_bgl,
             single_tex_bgl,
             kawase_bgl,
             composite_tex_bgl,
@@ -1136,30 +1324,68 @@ impl WgpuBlurEngine {
             kawase_down_pipeline,
             kawase_up_pipeline,
             glass_pipeline,
-            backdrop_uniform_buf,
-            backdrop_uniform_bg,
-            copy_linear_uniform_buf,
-            copy_linear_uniform_bg,
             _dummy_tex: dummy_tex,
             dummy_composite_bg,
-            pyramid: None,
             external: None,
-            last_backdrop_key: None,
             card_stride,
-            card_capacity,
-            card_uniform_buf,
-            card_uniform_bg,
-            staged_cards: Vec::with_capacity(card_capacity),
-            staged_bytes: Vec::with_capacity(card_capacity * (card_stride as usize)),
-            uploaded_card_count: 0,
-            backdrop_active_frame_id: None,
-            pyramid_frame_id: None,
-            cards_frame_id: None,
-            flushed_frame_id: None,
-            metrics: WgpuBlurMetrics {
-                card_buffer_allocations: 1,
-                ..WgpuBlurMetrics::default()
-            },
+            viewports: HashMap::new(),
+            metrics: WgpuBlurMetrics::default(),
+        }
+    }
+
+    fn ensure_viewport(&mut self, device: &wgpu::Device, viewport_id: ViewportId, frame_id: u64) {
+        if let Some(vp) = self.viewports.get_mut(&viewport_id) {
+            vp.last_seen_frame_id = frame_id;
+            return;
+        }
+        let vp = ViewportGpuState::new(
+            device,
+            &self.backdrop_uniform_bgl,
+            &self.card_uniform_bgl,
+            self.card_stride,
+            frame_id,
+        );
+        self.viewports.insert(viewport_id, vp);
+        self.metrics.card_buffer_allocations += 1;
+    }
+
+    fn mark_backdrop_active(
+        &mut self,
+        device: &wgpu::Device,
+        viewport_id: ViewportId,
+        frame_id: u64,
+    ) {
+        self.ensure_viewport(device, viewport_id, frame_id);
+        if let Some(vp) = self.viewports.get_mut(&viewport_id) {
+            vp.backdrop_active_frame_id = Some(frame_id);
+        }
+    }
+
+    fn refresh_aggregate_vram_metrics(&mut self, active_size: Option<[u32; 2]>) {
+        if let Some(size) = active_size {
+            self.metrics.pyramid_size = size;
+        }
+        let mut tex_count = 0usize;
+        let mut vram_bytes = 0u64;
+        for vp in self.viewports.values() {
+            if let Some(p) = &vp.pyramid {
+                tex_count += 6;
+                vram_bytes += p.vram_bytes;
+            }
+        }
+        self.metrics.pyramid_texture_count = tex_count;
+        self.metrics.estimated_vram_bytes = vram_bytes;
+    }
+
+    fn evict_stale_viewports(&mut self, current_frame: u64) {
+        if self.viewports.len() <= 1 {
+            return;
+        }
+        let before = self.viewports.len();
+        self.viewports
+            .retain(|_, vp| current_frame.saturating_sub(vp.last_seen_frame_id) <= 60);
+        if self.viewports.len() != before {
+            self.refresh_aggregate_vram_metrics(None);
         }
     }
 
@@ -1176,30 +1402,43 @@ impl WgpuBlurEngine {
         queue: &wgpu::Queue,
         screen: &ScreenDescriptor,
         encoder: &mut wgpu::CommandEncoder,
+        viewport_id: ViewportId,
         frame_id: u64,
         params: &BackdropParams,
         shared: &Arc<RwLock<SharedBackdropState>>,
     ) {
-        if self.pyramid_frame_id == Some(frame_id) {
+        self.ensure_viewport(device, viewport_id, frame_id);
+        self.evict_stale_viewports(frame_id);
+
+        if self
+            .viewports
+            .get(&viewport_id)
+            .is_some_and(|vp| vp.pyramid_frame_id == Some(frame_id))
+        {
             return;
         }
-        self.pyramid_frame_id = Some(frame_id);
+        if let Some(vp) = self.viewports.get_mut(&viewport_id) {
+            vp.pyramid_frame_id = Some(frame_id);
+        }
         self.metrics.last_frame_card_count = 0;
 
-        let width = screen.size_in_pixels[0].max(1);
-        let height = screen.size_in_pixels[1].max(1);
+        let max_dim = device.limits().max_texture_dimension_2d.max(1);
+        let width = screen.size_in_pixels[0].clamp(1, max_dim);
+        let height = screen.size_in_pixels[1].clamp(1, max_dim);
         let needs_resize = self
-            .pyramid
-            .as_ref()
+            .viewports
+            .get(&viewport_id)
+            .and_then(|vp| vp.pyramid.as_ref())
             .is_none_or(|p| p.size != [width, height]);
         if needs_resize {
             let pyramid = self.build_pyramid(device, queue, width, height);
+            let pyramid_size = pyramid.size;
             self.metrics.pyramid_allocations += 1;
-            self.metrics.pyramid_size = pyramid.size;
-            self.metrics.pyramid_texture_count = 6;
-            self.metrics.estimated_vram_bytes = pyramid.vram_bytes;
-            self.pyramid = Some(pyramid);
-            self.last_backdrop_key = None;
+            if let Some(vp) = self.viewports.get_mut(&viewport_id) {
+                vp.pyramid = Some(pyramid);
+                vp.last_backdrop_key = None;
+            }
+            self.refresh_aggregate_vram_metrics(Some(pyramid_size));
         }
 
         // Synchronize optional external wallpaper / zero-copy GPU stage texture if present.
@@ -1209,14 +1448,16 @@ impl WgpuBlurEngine {
             .read()
             .map_or((None, 0), |s| (s.external_region_points, s.cache_epoch));
         let ext_rect_uv = if let Some(region) = ext_region_points {
-            let ppp = screen.pixels_per_point.max(1.0);
+            let ppp = screen.pixels_per_point.max(0.01);
             let inv_w = 1.0 / (width as f32);
             let inv_h = 1.0 / (height as f32);
+            // Keep un-clamped UVs so partially off-screen / scrolled stages crop naturally
+            // in `fs_blit` instead of squashing into the visible viewport edge.
             [
-                (region.min.x * ppp * inv_w).clamp(0.0, 1.0),
-                (region.min.y * ppp * inv_h).clamp(0.0, 1.0),
-                (region.max.x * ppp * inv_w).clamp(0.0, 1.0),
-                (region.max.y * ppp * inv_h).clamp(0.0, 1.0),
+                region.min.x * ppp * inv_w,
+                region.min.y * ppp * inv_h,
+                region.max.x * ppp * inv_w,
+                region.max.y * ppp * inv_h,
             ]
         } else {
             [0.0, 0.0, 1.0, 1.0]
@@ -1230,7 +1471,10 @@ impl WgpuBlurEngine {
             cache_epoch,
             params,
         );
-        if !needs_resize && self.last_backdrop_key == Some(cache_key) && self.pyramid.is_some() {
+        let cache_hit = self.viewports.get(&viewport_id).is_some_and(|vp| {
+            !needs_resize && vp.last_backdrop_key == Some(cache_key) && vp.pyramid.is_some()
+        });
+        if cache_hit {
             self.metrics.pyramid_cache_hits += 1;
             self.publish_metrics(shared);
             return;
@@ -1248,106 +1492,115 @@ impl WgpuBlurEngine {
             intensity: params.intensity,
             scene_id: params.scene_id,
             is_dark: u32::from(params.is_dark),
-            target_is_srgb: u32::from(self.target_format.is_srgb()),
-            pad: 0,
+            target_is_srgb: u32::from(self.options.target_format.is_srgb()),
+            pad: 1, // Enable 8-bit sRGB dithering for the final screen blit.
         };
-        queue.write_buffer(
-            &self.backdrop_uniform_buf,
-            0,
-            bytemuck::bytes_of(&backdrop_uniform),
-        );
 
         let mut linear_copy_uniform = backdrop_uniform;
         linear_copy_uniform.target_is_srgb = 1;
         linear_copy_uniform.ext_rect_uv = ext_rect_uv;
-        queue.write_buffer(
-            &self.copy_linear_uniform_buf,
-            0,
-            bytemuck::bytes_of(&linear_copy_uniform),
-        );
+        linear_copy_uniform.pad = 0; // Keep linear Rgba16Float pyramid source undithered.
 
-        let Some(pyramid) = self.pyramid.as_ref() else {
-            return;
-        };
-
-        // Pass 0: Populate linear `source` texture (either external wallpaper/stage or procedural WGSL).
         {
-            let mut pass = begin_color_pass(encoder, &pyramid.source.view, "prismglass_source");
-            if let Some(ext) = self.external.as_ref() {
-                pass.set_pipeline(&self.copy_external_pipeline);
-                pass.set_bind_group(0, &self.copy_linear_uniform_bg, &[]);
-                pass.set_bind_group(1, &ext.bind_group, &[]);
-                pass.draw(0..3, 0..1);
-            } else {
-                pass.set_pipeline(&self.generate_backdrop_pipeline);
-                pass.set_bind_group(0, &self.backdrop_uniform_bg, &[]);
-                pass.draw(0..3, 0..1);
+            let Some(vp) = self.viewports.get(&viewport_id) else {
+                return;
+            };
+            queue.write_buffer(
+                &vp.backdrop_uniform_buf,
+                0,
+                bytemuck::bytes_of(&backdrop_uniform),
+            );
+            queue.write_buffer(
+                &vp.copy_linear_uniform_buf,
+                0,
+                bytemuck::bytes_of(&linear_copy_uniform),
+            );
+
+            let Some(pyramid) = vp.pyramid.as_ref() else {
+                return;
+            };
+
+            // Pass 0: Populate linear `source` texture (either external wallpaper/stage or procedural WGSL).
+            {
+                let mut pass = begin_color_pass(encoder, &pyramid.source.view, "prismglass_source");
+                if let Some(ext) = self.external.as_ref() {
+                    pass.set_pipeline(&self.copy_external_pipeline);
+                    pass.set_bind_group(0, &vp.copy_linear_uniform_bg, &[]);
+                    pass.set_bind_group(1, &ext.bind_group, &[]);
+                    pass.draw(0..3, 0..1);
+                } else {
+                    pass.set_pipeline(&self.generate_backdrop_pipeline);
+                    pass.set_bind_group(0, &vp.backdrop_uniform_bg, &[]);
+                    pass.draw(0..3, 0..1);
+                }
             }
+
+            // Passes 1..4: 4-level Dual-Kawase downsample chain (`1/2`, `1/4`, `1/8`, `1/16`).
+            run_kawase_pass(
+                encoder,
+                &self.kawase_down_pipeline,
+                &pyramid.step_down1,
+                &pyramid.down1_or_deep.view,
+                "prismglass_down1",
+            );
+            run_kawase_pass(
+                encoder,
+                &self.kawase_down_pipeline,
+                &pyramid.step_down2,
+                &pyramid.down2.view,
+                "prismglass_down2",
+            );
+            run_kawase_pass(
+                encoder,
+                &self.kawase_down_pipeline,
+                &pyramid.step_down3,
+                &pyramid.down3.view,
+                "prismglass_down3",
+            );
+            run_kawase_pass(
+                encoder,
+                &self.kawase_down_pipeline,
+                &pyramid.step_down4,
+                &pyramid.down4.view,
+                "prismglass_down4",
+            );
+
+            // Pass 5: Medium blur target (`down2 -> blur_med` at 1/2 res) before `down2` is reused.
+            run_kawase_pass(
+                encoder,
+                &self.kawase_up_pipeline,
+                &pyramid.step_med,
+                &pyramid.blur_med.view,
+                "prismglass_blur_med",
+            );
+
+            // Passes 6..8: In-place deep frosted blur chain (`down4 -> down3 -> down2 -> down1_or_deep`).
+            run_kawase_pass(
+                encoder,
+                &self.kawase_up_pipeline,
+                &pyramid.step_up3,
+                &pyramid.down3.view,
+                "prismglass_up3",
+            );
+            run_kawase_pass(
+                encoder,
+                &self.kawase_up_pipeline,
+                &pyramid.step_up2,
+                &pyramid.down2.view,
+                "prismglass_up2",
+            );
+            run_kawase_pass(
+                encoder,
+                &self.kawase_up_pipeline,
+                &pyramid.step_deep,
+                &pyramid.down1_or_deep.view,
+                "prismglass_blur_deep",
+            );
         }
 
-        // Passes 1..4: 4-level Dual-Kawase downsample chain (`1/2`, `1/4`, `1/8`, `1/16`).
-        run_kawase_pass(
-            encoder,
-            &self.kawase_down_pipeline,
-            &pyramid.step_down1,
-            &pyramid.down1_or_deep.view,
-            "prismglass_down1",
-        );
-        run_kawase_pass(
-            encoder,
-            &self.kawase_down_pipeline,
-            &pyramid.step_down2,
-            &pyramid.down2.view,
-            "prismglass_down2",
-        );
-        run_kawase_pass(
-            encoder,
-            &self.kawase_down_pipeline,
-            &pyramid.step_down3,
-            &pyramid.down3.view,
-            "prismglass_down3",
-        );
-        run_kawase_pass(
-            encoder,
-            &self.kawase_down_pipeline,
-            &pyramid.step_down4,
-            &pyramid.down4.view,
-            "prismglass_down4",
-        );
-
-        // Pass 5: Medium blur target (`down2 -> blur_med` at 1/2 res) before `down2` is reused.
-        run_kawase_pass(
-            encoder,
-            &self.kawase_up_pipeline,
-            &pyramid.step_med,
-            &pyramid.blur_med.view,
-            "prismglass_blur_med",
-        );
-
-        // Passes 6..8: In-place deep frosted blur chain (`down4 -> down3 -> down2 -> down1_or_deep`).
-        run_kawase_pass(
-            encoder,
-            &self.kawase_up_pipeline,
-            &pyramid.step_up3,
-            &pyramid.down3.view,
-            "prismglass_up3",
-        );
-        run_kawase_pass(
-            encoder,
-            &self.kawase_up_pipeline,
-            &pyramid.step_up2,
-            &pyramid.down2.view,
-            "prismglass_up2",
-        );
-        run_kawase_pass(
-            encoder,
-            &self.kawase_up_pipeline,
-            &pyramid.step_deep,
-            &pyramid.down1_or_deep.view,
-            "prismglass_blur_deep",
-        );
-
-        self.last_backdrop_key = Some(cache_key);
+        if let Some(vp) = self.viewports.get_mut(&viewport_id) {
+            vp.last_backdrop_key = Some(cache_key);
+        }
         self.metrics.pyramid_passes_executed += 1;
         self.publish_metrics(shared);
     }
@@ -1402,6 +1655,20 @@ impl WgpuBlurEngine {
             .as_ref()
             .is_some_and(|uploaded| uploaded.generation == ext.generation)
         {
+            return;
+        }
+
+        let max_dim = device.limits().max_texture_dimension_2d;
+        let expected_len = (ext.width as usize)
+            .checked_mul(ext.height as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        if ext.width == 0
+            || ext.height == 0
+            || ext.width > max_dim
+            || ext.height > max_dim
+            || expected_len != Some(ext.rgba8.len())
+        {
+            self.external = None;
             return;
         }
 
@@ -1611,13 +1878,24 @@ impl WgpuBlurEngine {
         }
     }
 
-    fn push_card(&mut self, frame_id: u64, uniforms: GlassCardUniforms) -> u32 {
-        if self.cards_frame_id != Some(frame_id) {
-            self.cards_frame_id = Some(frame_id);
-            self.staged_cards.clear();
+    fn push_card(
+        &mut self,
+        device: &wgpu::Device,
+        viewport_id: ViewportId,
+        frame_id: u64,
+        uniforms: GlassCardUniforms,
+    ) -> u32 {
+        self.ensure_viewport(device, viewport_id, frame_id);
+        self.evict_stale_viewports(frame_id);
+        let Some(vp) = self.viewports.get_mut(&viewport_id) else {
+            return u32::MAX;
+        };
+        if vp.cards_frame_id != Some(frame_id) {
+            vp.cards_frame_id = Some(frame_id);
+            vp.staged_cards.clear();
         }
-        let slot = self.staged_cards.len() as u32;
-        self.staged_cards.push(uniforms);
+        let slot = vp.staged_cards.len() as u32;
+        vp.staged_cards.push(uniforms);
         slot
     }
 
@@ -1625,53 +1903,56 @@ impl WgpuBlurEngine {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        viewport_id: ViewportId,
         frame_id: u64,
         shared: &Arc<RwLock<SharedBackdropState>>,
     ) {
-        if self.flushed_frame_id == Some(frame_id) {
+        let Some(vp) = self.viewports.get_mut(&viewport_id) else {
+            return;
+        };
+        if vp.flushed_frame_id == Some(frame_id) {
             return;
         }
-        self.flushed_frame_id = Some(frame_id);
+        vp.flushed_frame_id = Some(frame_id);
 
-        let count = self.staged_cards.len();
-        self.uploaded_card_count = count;
+        let count = vp.staged_cards.len();
+        vp.uploaded_card_count = count;
         self.metrics.last_frame_card_count = count;
         if count == 0 {
             self.publish_metrics(shared);
             return;
         }
 
-        if count > self.card_capacity {
-            self.card_capacity = count.next_power_of_two().max(32);
+        if count > vp.card_capacity {
+            vp.card_capacity = count.next_power_of_two().max(32);
             let (buf, bg) = create_card_buffer(
                 device,
                 &self.card_uniform_bgl,
                 self.card_stride,
-                self.card_capacity,
+                vp.card_capacity,
             );
-            self.card_uniform_buf = buf;
-            self.card_uniform_bg = bg;
+            vp.card_uniform_buf = buf;
+            vp.card_uniform_bg = bg;
             self.metrics.card_buffer_allocations += 1;
         }
 
         let frame_has_backdrop =
-            self.backdrop_active_frame_id == Some(frame_id) && self.pyramid.is_some();
+            vp.backdrop_active_frame_id == Some(frame_id) && vp.pyramid.is_some();
         if !frame_has_backdrop {
-            for card in &mut self.staged_cards {
+            for card in &mut vp.staged_cards {
                 card.flags[2] = 1;
             }
         }
 
         let stride = self.card_stride as usize;
         let total_bytes = count * stride;
-        self.staged_bytes.resize(total_bytes, 0);
+        vp.staged_bytes.resize(total_bytes, 0);
         let uniform_size = std::mem::size_of::<GlassCardUniforms>();
-        for (idx, card) in self.staged_cards.iter().enumerate() {
+        for (idx, card) in vp.staged_cards.iter().enumerate() {
             let start = idx * stride;
-            self.staged_bytes[start..start + uniform_size]
-                .copy_from_slice(bytemuck::bytes_of(card));
+            vp.staged_bytes[start..start + uniform_size].copy_from_slice(bytemuck::bytes_of(card));
         }
-        queue.write_buffer(&self.card_uniform_buf, 0, &self.staged_bytes[..total_bytes]);
+        queue.write_buffer(&vp.card_uniform_buf, 0, &vp.staged_bytes[..total_bytes]);
         self.publish_metrics(shared);
     }
 }
@@ -1724,9 +2005,19 @@ fn create_simple_pipeline(
     shader: &wgpu::ShaderModule,
     vs_entry: &str,
     fs_entry: &str,
-    format: wgpu::TextureFormat,
+    target: WgpuBlurOptions,
     blend: Option<wgpu::BlendState>,
 ) -> wgpu::RenderPipeline {
+    let target = target.normalized();
+    let depth_stencil = target
+        .depth_stencil_format
+        .map(|format| wgpu::DepthStencilState {
+            format,
+            depth_write_enabled: Some(false),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
@@ -1741,7 +2032,7 @@ fn create_simple_pipeline(
             entry_point: Some(fs_entry),
             compilation_options: wgpu::PipelineCompilationOptions::default(),
             targets: &[Some(wgpu::ColorTargetState {
-                format,
+                format: target.target_format,
                 blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
@@ -1750,8 +2041,12 @@ fn create_simple_pipeline(
             topology: wgpu::PrimitiveTopology::TriangleList,
             ..Default::default()
         },
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
+        depth_stencil,
+        multisample: wgpu::MultisampleState {
+            count: target.msaa_samples,
+            mask: !0,
+            alpha_to_coverage_enabled: false,
+        },
         multiview_mask: None,
         cache: None,
     })
@@ -1811,4 +2106,57 @@ fn color32_to_linear_rgba(color: Color32) -> [f32; 4] {
         srgb_channel_to_linear(blue),
         f32::from(alpha) / 255.0,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wgpu_blur_options_normalizes_zero_msaa() {
+        let opts = WgpuBlurOptions::new(wgpu::TextureFormat::Bgra8UnormSrgb)
+            .with_msaa_samples(0)
+            .with_depth_stencil_format(Some(wgpu::TextureFormat::Depth24Plus))
+            .normalized();
+        assert_eq!(opts.msaa_samples, 1);
+        assert_eq!(
+            opts.depth_stencil_format,
+            Some(wgpu::TextureFormat::Depth24Plus)
+        );
+    }
+
+    #[test]
+    fn intersect_scissor_clips_viewport_to_clip_rect_and_screen() {
+        let info = egui::PaintCallbackInfo {
+            viewport: egui::Rect::from_min_max(egui::pos2(-20.0, 10.0), egui::pos2(120.0, 200.0)),
+            clip_rect: egui::Rect::from_min_max(egui::pos2(10.0, 20.0), egui::pos2(500.0, 150.0)),
+            pixels_per_point: 1.0,
+            screen_size_px: [100, 140],
+        };
+        assert_eq!(intersect_scissor(&info), Some([10, 20, 90, 120]));
+
+        let fractional = egui::PaintCallbackInfo {
+            viewport: egui::Rect::from_min_max(egui::pos2(20.0, 40.0), egui::pos2(200.0, 160.0)),
+            clip_rect: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(400.0, 400.0)),
+            pixels_per_point: 0.5,
+            screen_size_px: [200, 200],
+        };
+        assert_eq!(intersect_scissor(&fractional), Some([10, 20, 90, 60]));
+
+        let disjoint = egui::PaintCallbackInfo {
+            viewport: egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(20.0, 20.0)),
+            clip_rect: egui::Rect::from_min_max(egui::pos2(30.0, 30.0), egui::pos2(60.0, 60.0)),
+            pixels_per_point: 1.0,
+            screen_size_px: [100, 100],
+        };
+        assert_eq!(intersect_scissor(&disjoint), None);
+    }
+
+    #[test]
+    fn set_external_backdrop_rejects_overflowing_dimensions() {
+        let provider = WgpuBlurProvider::new(wgpu::TextureFormat::Rgba8Unorm);
+        provider.set_external_backdrop_rgba8(u32::MAX, u32::MAX, vec![0; 16]);
+        let state = provider.shared.read().unwrap();
+        assert!(state.external_image.is_none());
+    }
 }

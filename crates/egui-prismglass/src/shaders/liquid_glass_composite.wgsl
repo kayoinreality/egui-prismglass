@@ -106,11 +106,13 @@ fn sd_rounded_box_normal(p: vec2<f32>, b: vec2<f32>, r: f32) -> vec2<f32> {
 }
 
 // Continuous Dual-Kawase blur pyramid sample at `uv` for a physical blur radius.
+// Uses explicit `textureSampleLevel(..., 0.0)` so calling it after a non-uniform `discard`
+// or inside chromatic-dispersion branches satisfies strict WGSL §13.3 uniformity (WebGPU/Tint).
 fn sample_pyramid(uv: vec2<f32>, blur_px: f32) -> vec3<f32> {
     let clamped_uv = clamp(uv, vec2<f32>(0.001), vec2<f32>(0.999));
-    let sharp = textureSample(tex_sharp, blur_sampler, clamped_uv).rgb;
-    let med = textureSample(tex_blur_med, blur_sampler, clamped_uv).rgb;
-    let deep = textureSample(tex_blur_deep, blur_sampler, clamped_uv).rgb;
+    let sharp = textureSampleLevel(tex_sharp, blur_sampler, clamped_uv, 0.0).rgb;
+    let med = textureSampleLevel(tex_blur_med, blur_sampler, clamped_uv, 0.0).rgb;
+    let deep = textureSampleLevel(tex_blur_deep, blur_sampler, clamped_uv, 0.0).rgb;
 
     let t_med = clamp(blur_px / 14.0, 0.0, 1.0);
     let t_deep = clamp((blur_px - 12.0) / 30.0, 0.0, 1.0);
@@ -126,7 +128,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let half_size = card.rect_px.zw * 0.5;
     let min_half = min(half_size.x, half_size.y);
     let radius = clamp(card.screen_and_geom.z, 0.0, min_half);
-    let ppp = max(card.screen_and_geom.w, 1.0);
+    let ppp = max(card.screen_and_geom.w, 0.01);
 
     let d = sd_rounded_box(in.local_px, half_size, radius);
     let aa_width = max(fwidth(d), 1.0);
@@ -172,18 +174,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let disp_px = 5.5 * ppp * dispersion * lens_slope;
     let uv_disp = normal * (disp_px / screen);
 
-    var bg: vec3<f32>;
-    if dispersion > 0.005 && x > 0.02 {
-        let uv_r = base_uv + uv_refract + uv_disp;
-        let uv_g = base_uv + uv_refract;
-        let uv_b = base_uv + uv_refract - uv_disp;
-        bg = vec3<f32>(
-            sample_pyramid(uv_r, local_blur_px).r,
-            sample_pyramid(uv_g, local_blur_px).g,
-            sample_pyramid(uv_b, local_blur_px).b,
-        );
-    } else {
-        bg = sample_pyramid(base_uv + uv_refract, local_blur_px);
+    var bg = vec3<f32>(0.0);
+    if card.flags.z == 0u {
+        if dispersion > 0.005 && x > 0.02 {
+            let uv_r = base_uv + uv_refract + uv_disp;
+            let uv_g = base_uv + uv_refract;
+            let uv_b = base_uv + uv_refract - uv_disp;
+            bg = vec3<f32>(
+                sample_pyramid(uv_r, local_blur_px).r,
+                sample_pyramid(uv_g, local_blur_px).g,
+                sample_pyramid(uv_b, local_blur_px).b,
+            );
+        } else {
+            bg = sample_pyramid(base_uv + uv_refract, local_blur_px);
+        }
     }
 
     // --- 2. Vibrancy & Theme-Tinted Glass Transmission (Beer-Lambert) ---
@@ -209,9 +213,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     if card.flags.z == 1u {
         // Translucent Overlay Lens mode: composite directly over the live `egui` framebuffer
-        // via hardware ALPHA_BLENDING so underlying video stages/widgets shine through cleanly.
+        // via hardware ALPHA_BLENDING so underlying video stages/widgets shine through cleanly
+        // while denser floating themes (such as light-mode modals/menus) preserve legibility.
         color = body_tint.rgb;
-        surface_alpha = clamp(body_tint.a * 1.35, 0.20, 0.56);
+        surface_alpha = clamp(body_tint.a * 1.35, 0.20, 0.82);
     } else if card.flags.x == 1u {
         // Dark mode glass: preserve vibrant backdrop light while keeping interior contrast crisp for white text.
         let transmitted = vibrant * hue_filter;
@@ -304,11 +309,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     let final_alpha = clamp(surface_alpha * coverage * card.surface_fx.w, 0.0, 1.0);
 
+    let dither_srgb = (ign(in.pos.xy) - 0.5) / 255.0;
     if card.flags.y == 1u {
-        return vec4<f32>(max(color, vec3<f32>(0.0)), final_alpha);
+        let clamped_lin = max(color, vec3<f32>(0.0));
+        let linear_step = max(
+            vec3<f32>(1.0 / 12.92),
+            2.275 * pow(max(clamped_lin, vec3<f32>(0.0031308)), vec3<f32>(0.5833)),
+        );
+        return vec4<f32>(max(clamped_lin + linear_step * dither_srgb, vec3<f32>(0.0)), final_alpha);
     }
     var gamma_rgb = gamma_from_linear_rgb(color);
-    let dither = (ign(in.pos.xy) - 0.5) / 255.0;
-    gamma_rgb = clamp(gamma_rgb + vec3<f32>(dither), vec3<f32>(0.0), vec3<f32>(1.0));
+    gamma_rgb = clamp(gamma_rgb + vec3<f32>(dither_srgb), vec3<f32>(0.0), vec3<f32>(1.0));
     return vec4<f32>(gamma_rgb, final_alpha);
 }
