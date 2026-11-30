@@ -1,5 +1,7 @@
 //! Toast notifications ([`GlassToasts`], [`Toast`]).
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use egui::{
     Align2, Area, Color32, Context, CornerRadius, Id, Margin, Order, Rect, Sense, Ui, Vec2, pos2,
     vec2,
@@ -184,6 +186,8 @@ impl Toast {
 const APPEAR_SECS: f32 = 0.18;
 const LEAVE_SECS: f32 = 0.16;
 
+static NEXT_TOAST_QUEUE_ID: AtomicU64 = AtomicU64::new(1);
+
 /// A queue of toast notifications, shown stacked in a screen corner.
 ///
 /// Keep one in your app state, push toasts from anywhere, and call [`GlassToasts::show`] once
@@ -205,6 +209,7 @@ const LEAVE_SECS: f32 = 0.16;
 pub struct GlassToasts {
     toasts: Vec<Toast>,
     next_id: u64,
+    queue_id: Id,
     anchor: ToastAnchor,
     max_visible: usize,
     width: f32,
@@ -223,9 +228,11 @@ impl Default for GlassToasts {
 impl GlassToasts {
     /// An empty queue anchored bottom-right, showing up to 4 toasts 340 pt wide.
     pub fn new() -> Self {
+        let instance = NEXT_TOAST_QUEUE_ID.fetch_add(1, Ordering::Relaxed);
         Self {
             toasts: Vec::new(),
             next_id: 1,
+            queue_id: Id::NULL.with(("prism_toast_queue", instance)),
             anchor: ToastAnchor::default(),
             max_visible: 4,
             width: 340.0,
@@ -234,6 +241,12 @@ impl GlassToasts {
             reduce_motion: false,
             last_time: None,
         }
+    }
+
+    /// Sets a custom id salt for this queue so multiple `GlassToasts` instances remain isolated.
+    pub fn id_salt(mut self, salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
+        self.queue_id = Id::NULL.with(("prism_toast_queue", salt));
+        self
     }
 
     /// Sets the screen corner or edge (default bottom-right).
@@ -270,6 +283,7 @@ impl GlassToasts {
     /// Queues a toast and returns its id.
     pub fn add(&mut self, mut toast: Toast) -> ToastId {
         toast.id = self.next_id;
+        toast.height = if toast.body.is_some() { 62.0 } else { 44.0 };
         self.next_id += 1;
         let id = ToastId(toast.id);
         self.toasts.push(toast);
@@ -344,6 +358,7 @@ impl GlassToasts {
             .max(120.0);
 
         let mut offset = 0.0_f32;
+        let mut needs_repaint = false;
         let visible = self.toasts.len().min(self.max_visible);
         for toast in self.toasts.iter_mut().take(visible) {
             // Timers: appear → live (paused while hovered) → leaving.
@@ -381,9 +396,10 @@ impl GlassToasts {
 
             let fade = toast.appear * (1.0 - toast.leaving.unwrap_or(0.0)).clamp(0.0, 1.0);
             let slide = (1.0 - fade) * 10.0 * if is_top { -1.0 } else { 1.0 };
-            let area = Area::new(Id::NULL.with(("prism_toast", toast.id)))
+            let area = Area::new(self.queue_id.with(("prism_toast", toast.id)))
                 .order(Order::Foreground)
                 .fixed_pos(pos2(x, pos_y + slide))
+                .fade_in(false)
                 .interactable(true)
                 .sense(Sense::hover())
                 .show(ctx, |ui| {
@@ -394,11 +410,26 @@ impl GlassToasts {
             if area.inner {
                 toast.leaving.get_or_insert(0.0);
             }
-            toast.height = area.response.rect.height().max(1.0);
+            let measured_h = area.response.rect.height().max(1.0);
+            if !is_top && (measured_h - toast.height).abs() > 0.5 {
+                needs_repaint = true;
+            }
+            toast.height = measured_h;
             offset += (toast.height + self.spacing) * fade.max(0.2);
+
+            if toast.appear < 1.0
+                || toast.leaving.is_some()
+                || (toast.duration.is_some() && !hovered)
+            {
+                needs_repaint = true;
+            }
         }
+        let before = self.toasts.len();
         self.toasts.retain(|t| t.leaving.is_none_or(|l| l < 1.0));
-        if !self.toasts.is_empty() {
+        if self.toasts.len() != before && !self.toasts.is_empty() {
+            needs_repaint = true;
+        }
+        if needs_repaint {
             ctx.request_repaint();
         }
     }
@@ -407,16 +438,18 @@ impl GlassToasts {
 /// Paints one toast; returns `true` if its close button was clicked.
 fn paint_toast(ui: &mut Ui, toast: &Toast, theme: &PrismTheme, width: f32) -> bool {
     let color = toast.variant.color(theme);
-    let tokens = floating_tokens(theme, Some(theme.radius.md + 2.0));
+    let radius = ((theme.radius.md + 2.0) * theme.radius_scale.clamp(0.0, 2.0)).min(20.0);
+    let tokens = floating_tokens(theme, Some(radius));
     let mut close = false;
-    let inner_w = width - 28.0;
+    let inner_w = (width - 28.0).max(40.0);
     glass_layer(ui, Margin::symmetric(14, 12), &tokens, |ui| {
         ui.set_width(inner_w);
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
             let (icon_rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
             toast.variant.icon().paint(ui.painter(), icon_rect, color);
-            let close_w = if toast.closable { 26.0 } else { 0.0 };
+            // Reserve 18 pt for the close icon plus 10 pt `item_spacing.x`.
+            let close_w = if toast.closable { 28.0 } else { 0.0 };
             ui.vertical(|ui| {
                 ui.set_width((ui.available_width() - close_w).max(40.0));
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -434,10 +467,15 @@ fn paint_toast(ui: &mut Ui, toast: &Toast, theme: &PrismTheme, width: f32) -> bo
                 }
             });
             if toast.closable {
+                let enabled = ui.is_enabled();
                 let (rect, response) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::click());
-                response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Dismiss"));
-                let c = if response.hovered() {
+                if enabled && response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Dismiss")
+                });
+                let c = if enabled && response.hovered() {
                     theme.palette.text_primary
                 } else {
                     theme.palette.text_muted
@@ -454,21 +492,23 @@ fn paint_toast(ui: &mut Ui, toast: &Toast, theme: &PrismTheme, width: f32) -> bo
     if let Some(frac) = toast.remaining_fraction() {
         // Progress bar along the bottom inner edge.
         let r = ui.min_rect();
-        let radius = theme.radius.md + 2.0;
-        let track = Rect::from_min_max(
-            pos2(r.left() + radius, r.bottom() - 3.0),
-            pos2(r.right() - radius, r.bottom() - 1.5),
-        );
-        let bar = Rect::from_min_max(
-            track.min,
-            pos2(track.left() + track.width() * frac, track.bottom()),
-        );
-        ui.painter().rect_filled(
-            track,
-            CornerRadius::same(1),
-            super::prism_paint::with_alpha(color, 36),
-        );
-        ui.painter().rect_filled(bar, CornerRadius::same(1), color);
+        let inset = radius.min(r.width() * 0.5);
+        if r.width() > inset * 2.0 + 1.0 {
+            let track = Rect::from_min_max(
+                pos2(r.left() + inset, r.bottom() - 3.0),
+                pos2(r.right() - inset, r.bottom() - 1.5),
+            );
+            let bar = Rect::from_min_max(
+                track.min,
+                pos2(track.left() + track.width() * frac, track.bottom()),
+            );
+            ui.painter().rect_filled(
+                track,
+                CornerRadius::same(1),
+                super::prism_paint::with_alpha(color, 36),
+            );
+            ui.painter().rect_filled(bar, CornerRadius::same(1), color);
+        }
     }
     close
 }
@@ -477,7 +517,7 @@ fn paint_toast(ui: &mut Ui, toast: &Toast, theme: &PrismTheme, width: f32) -> bo
 mod tests {
     use super::*;
 
-    fn frame(ctx: &Context, toasts: &mut GlassToasts, time: f64) {
+    fn frame(ctx: &Context, toasts: &mut GlassToasts, time: f64) -> egui::FullOutput {
         let input = egui::RawInput {
             time: Some(time),
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(800.0, 600.0))),
@@ -485,6 +525,7 @@ mod tests {
         };
         let mut out = ctx.run_ui(input, |ui| toasts.show(ui.ctx()));
         out.textures_delta.clear();
+        out
     }
 
     #[test]
@@ -505,6 +546,29 @@ mod tests {
             "the timed toast is gone, the sticky one stays"
         );
         assert_eq!(toasts.iter().next().unwrap().title(), "Sticky");
+    }
+
+    #[test]
+    fn sticky_toast_stops_requesting_repaints_once_settled() {
+        let ctx = egui::Context::default();
+        PrismTheme::prism_dark().apply(&ctx);
+        let mut toasts = GlassToasts::new().reduce_motion(true);
+        toasts.add(Toast::danger("Offline").sticky());
+        // Frames 1-2 measure height & finish egui's initial Area sizing pass; frame 3 is at rest.
+        frame(&ctx, &mut toasts, 0.0);
+        frame(&ctx, &mut toasts, 0.1);
+        let settled = frame(&ctx, &mut toasts, 0.2);
+        let repaint_after = settled
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .map(|v| v.repaint_delay);
+        assert_eq!(
+            repaint_after,
+            Some(std::time::Duration::MAX),
+            "settled sticky toast must not spin repaints; causes={:?}, h={:?}",
+            ctx.repaint_causes(),
+            toasts.toasts.iter().map(|t| t.height).collect::<Vec<_>>()
+        );
     }
 
     #[test]

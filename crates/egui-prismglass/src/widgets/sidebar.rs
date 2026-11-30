@@ -73,7 +73,8 @@ impl GlassSidebar {
         let padding = self
             .padding
             .unwrap_or_else(|| Margin::same(theme.spacing.md as i8));
-        let inner_width = (self.width - f32::from(padding.left + padding.right)).max(32.0);
+        let pad_sum = padding.sum();
+        let inner_width = (self.width - pad_sum.x).max(32.0);
         let target_height = ui.available_height();
 
         let bg_idx = ui.painter().add(Shape::Noop);
@@ -82,9 +83,7 @@ impl GlassSidebar {
             ui.vertical(|ui| {
                 ui.set_width(inner_width);
                 ui.set_max_width(inner_width);
-                ui.set_min_height(
-                    (target_height - f32::from(padding.top + padding.bottom)).max(0.0),
-                );
+                ui.set_min_height((target_height - pad_sum.y).max(0.0));
                 add_contents(ui)
             })
             .inner
@@ -197,16 +196,22 @@ impl<'a> SidebarItem<'a> {
         if theme.surface_style.is_prism() {
             return self.prism_show(ui, &theme);
         }
+        let enabled = ui.is_enabled();
         let width = ui.available_width();
         let height = 38.0;
         let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
 
-        if response.hovered() {
+        let label = self.label;
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, enabled, self.selected, label)
+        });
+
+        if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
 
         if ui.is_rect_visible(rect) {
-            let hovered = response.hovered();
+            let hovered = enabled && response.hovered();
             let radius = theme.radius.md * theme.radius_scale.clamp(0.4, 1.4);
 
             if self.selected {
@@ -289,20 +294,33 @@ impl<'a> SidebarItem<'a> {
                 paint_sidebar_icon(ui.painter(), icon_center, self.icon, icon_col);
             }
 
-            ui.painter().text(
-                pos2(rect.min.x + 42.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                self.label,
-                FontId::proportional(13.5),
-                text_col,
-            );
-
-            if let Some(badge) = self.badge {
+            let badge_layout = self.badge.map(|badge| {
                 let badge_font = FontId::proportional(10.5);
                 let galley =
                     ui.painter()
                         .layout_no_wrap(badge.to_owned(), badge_font.clone(), text_col);
                 let bw = (galley.size().x + 12.0).max(22.0);
+                (badge, badge_font, bw)
+            });
+            let label_left = rect.min.x + 42.0;
+            let label_right = badge_layout
+                .as_ref()
+                .map_or(rect.max.x - 10.0, |(_, _, bw)| rect.max.x - bw - 16.0)
+                .max(label_left);
+            ui.painter()
+                .with_clip_rect(egui::Rect::from_x_y_ranges(
+                    label_left..=label_right,
+                    rect.y_range(),
+                ))
+                .text(
+                    pos2(label_left, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    self.label,
+                    FontId::proportional(13.5),
+                    text_col,
+                );
+
+            if let Some((badge, badge_font, bw)) = badge_layout {
                 let bh = 18.0;
                 let badge_rect = egui::Rect::from_center_size(
                     pos2(rect.max.x - bw * 0.5 - 10.0, rect.center().y),
@@ -339,20 +357,21 @@ impl SidebarItem<'_> {
     fn prism_show(self, ui: &mut Ui, theme: &PrismTheme) -> Response {
         use crate::typography::{FontWeight, prism_font, prism_numeric_font};
 
+        let enabled = ui.is_enabled();
         let width = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
-        if response.hovered() {
+        if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         let label = self.label;
         response.widget_info(|| {
-            egui::WidgetInfo::selected(egui::Role::Button, true, self.selected, label)
+            egui::WidgetInfo::selected(egui::Role::Button, enabled, self.selected, label)
         });
         if !ui.is_rect_visible(rect) {
             return response;
         }
         let painter = ui.painter();
-        let hovered = response.hovered();
+        let hovered = enabled && response.hovered();
         let radius = theme.radius.md * theme.radius_scale.clamp(0.0, 2.0);
         let bg = if self.selected {
             theme.neutrals.selected
@@ -387,19 +406,37 @@ impl SidebarItem<'_> {
         } else {
             paint_icon(painter, icon_center, self.icon, color, 1.5);
         }
-        painter.text(
-            pos2(rect.min.x + 36.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            self.label,
-            prism_font(ui.ctx(), 13.0, FontWeight::Medium),
-            color,
-        );
-        if let Some(badge) = self.badge {
-            painter.text(
-                pos2(rect.max.x - 10.0, rect.center().y),
-                Align2::RIGHT_CENTER,
-                badge,
+        let badge_galley = self.badge.map(|badge| {
+            painter.layout_no_wrap(
+                badge.to_owned(),
                 prism_numeric_font(ui.ctx(), 12.0, FontWeight::Regular),
+                theme.palette.text_secondary,
+            )
+        });
+        let label_left = rect.min.x + 36.0;
+        let label_right = badge_galley
+            .as_ref()
+            .map_or(rect.max.x - 10.0, |g| rect.max.x - 10.0 - g.size().x - 6.0)
+            .max(label_left);
+        painter
+            .with_clip_rect(egui::Rect::from_x_y_ranges(
+                label_left..=label_right,
+                rect.y_range(),
+            ))
+            .text(
+                pos2(label_left, rect.center().y),
+                Align2::LEFT_CENTER,
+                self.label,
+                prism_font(ui.ctx(), 13.0, FontWeight::Medium),
+                color,
+            );
+        if let Some(galley) = badge_galley {
+            painter.galley(
+                pos2(
+                    rect.max.x - 10.0 - galley.size().x,
+                    rect.center().y - galley.size().y * 0.5,
+                ),
+                galley,
                 theme.palette.text_secondary,
             );
         }
@@ -512,5 +549,27 @@ pub(crate) fn paint_icon(
                 stroke,
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sidebar_handles_large_margin_without_i8_overflow() {
+        let ctx = egui::Context::default();
+        PrismTheme::prism_dark().apply(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            GlassSidebar::new()
+                .width(240.0)
+                .padding(Margin::same(80))
+                .show(ui, |ui| {
+                    SidebarItem::new(SidebarIcon::Prism, "Overview")
+                        .badge("99")
+                        .show(ui);
+                });
+        });
+        out.textures_delta.clear();
     }
 }

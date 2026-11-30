@@ -49,8 +49,9 @@ impl Widget for GlassCheckbox<'_> {
         let width = galley
             .as_ref()
             .map_or(box_size, |g| box_size + 8.0 + g.size().x);
+        let enabled = ui.is_enabled();
         let (rect, mut response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
-        if response.hovered() {
+        if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if response.clicked() {
@@ -61,7 +62,7 @@ impl Widget for GlassCheckbox<'_> {
         response.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::Role::CheckBox,
-                ui.is_enabled(),
+                enabled,
                 checked,
                 self.label.clone().unwrap_or_default(),
             )
@@ -75,7 +76,7 @@ impl Widget for GlassCheckbox<'_> {
                 vec2(box_size, box_size),
             );
             let (off_fill, off_border) = control_colors(&theme);
-            let border = if response.hovered() && !checked {
+            let border = if enabled && response.hovered() && !checked {
                 theme.palette.text_muted
             } else {
                 off_border

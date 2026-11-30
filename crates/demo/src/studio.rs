@@ -201,6 +201,8 @@ pub struct StudioApp {
     pub accent: AccentPalette,
     pub jobs: Vec<Job>,
     pub filter: usize,
+    pub only_my_jobs: bool,
+    pub only_gpu_jobs: bool,
     pub focused: usize,
     pub search: String,
     pub resolution: usize,
@@ -239,6 +241,8 @@ impl StudioApp {
             theme,
             jobs: sample_jobs(),
             filter: 0,
+            only_my_jobs: false,
+            only_gpu_jobs: false,
             focused: 1,
             search: String::new(),
             resolution: 2,
@@ -290,12 +294,35 @@ impl StudioApp {
         let frosted = self.theme.surface_style == SurfaceStyle::Frosted;
         let (margin, gap) = if frosted { (12.0, 12.0) } else { (0.0, 0.0) };
         let area = full.shrink(margin);
-        let sidebar_rect = Rect::from_min_size(area.min, vec2(240.0, area.height()));
-        let inspector_rect = Rect::from_min_max(pos2(area.max.x - 320.0, area.min.y), area.max);
-        let main_rect = Rect::from_min_max(
-            pos2(sidebar_rect.max.x + gap, area.min.y),
-            pos2(inspector_rect.min.x - gap, area.max.y),
-        );
+        let avail_w = area.width().max(240.0);
+        let show_sidebar = avail_w >= 540.0;
+        let show_inspector = avail_w >= 860.0;
+        let sidebar_w = if show_sidebar {
+            240.0_f32.min((avail_w * 0.34).max(180.0))
+        } else {
+            0.0
+        };
+        let inspector_w = if show_inspector {
+            320.0_f32.min((avail_w - sidebar_w - gap * 2.0) * 0.42)
+        } else {
+            0.0
+        };
+
+        let sidebar_rect = Rect::from_min_size(area.min, vec2(sidebar_w, area.height()));
+        let main_left = if show_sidebar {
+            sidebar_rect.max.x + gap
+        } else {
+            area.min.x
+        };
+        let inspector_rect =
+            Rect::from_min_max(pos2(area.max.x - inspector_w, area.min.y), area.max);
+        let main_right = if show_inspector {
+            (inspector_rect.min.x - gap).max(main_left + 120.0)
+        } else {
+            area.max.x
+        };
+        let main_rect =
+            Rect::from_min_max(pos2(main_left, area.min.y), pos2(main_right, area.max.y));
 
         // Docked regions are square in the Layered material and float as rounded glass panes in
         // the all-glass material.
@@ -303,17 +330,25 @@ impl StudioApp {
         if !frosted {
             panel = panel.with_corner_radius(0.0);
         }
-        self.sidebar(ui, sidebar_rect, frosted);
+        if show_sidebar {
+            self.sidebar(ui, sidebar_rect, frosted);
+        }
         match self.page {
             StudioPage::RenderQueue => {
                 paint_glass_surface_ui(ui, main_rect, &panel, false);
-                paint_glass_surface_ui(ui, inspector_rect, &panel, false);
                 self.main_column(ui, main_rect);
-                self.inspector(ui, inspector_rect);
+                if show_inspector {
+                    paint_glass_surface_ui(ui, inspector_rect, &panel, false);
+                    self.inspector(ui, inspector_rect);
+                }
                 self.cancel_dialog(ui);
             }
             StudioPage::Components => {
-                let page_rect = main_rect.union(inspector_rect);
+                let page_rect = if show_inspector {
+                    main_rect.union(inspector_rect)
+                } else {
+                    main_rect
+                };
                 paint_glass_surface_ui(ui, page_rect, &panel, false);
                 let theme = self.theme.clone();
                 self.components
@@ -359,6 +394,12 @@ impl StudioApp {
 
     fn sidebar(&mut self, ui: &mut Ui, rect: Rect, frosted: bool) {
         let theme = self.theme.clone();
+        let active_jobs = self
+            .jobs
+            .iter()
+            .filter(|j| matches!(j.status, JobStatus::Rendering | JobStatus::Queued))
+            .count()
+            .to_string();
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             let mut sidebar = GlassSidebar::new()
                 .width(rect.width())
@@ -372,7 +413,7 @@ impl StudioApp {
                 ui.add_space(18.0);
 
                 if SidebarItem::with_icon(Icon::List, "Render queue")
-                    .badge("4")
+                    .badge(&active_jobs)
                     .selected(self.page == StudioPage::RenderQueue)
                     .show(ui)
                     .clicked()
@@ -611,10 +652,28 @@ impl StudioApp {
                     }
                     let filter = ui.add(GlassButton::secondary("Filter").icon(Icon::Filter));
                     let _ = GlassMenu::new(&filter).show(|ui| {
-                        ui.add(MenuItem::new("Only my jobs").icon(Icon::User));
-                        ui.add(MenuItem::new("GPU jobs").icon(Icon::Bolt));
+                        if ui
+                            .add(MenuItem::new("Only my jobs").checked(self.only_my_jobs))
+                            .clicked()
+                        {
+                            self.only_my_jobs = !self.only_my_jobs;
+                        }
+                        if ui
+                            .add(MenuItem::new("GPU jobs").checked(self.only_gpu_jobs))
+                            .clicked()
+                        {
+                            self.only_gpu_jobs = !self.only_gpu_jobs;
+                        }
                         GlassMenu::separator(ui);
-                        ui.add(MenuItem::new("Clear filters").icon(Icon::Close));
+                        if ui
+                            .add(MenuItem::new("Clear filters").icon(Icon::Close))
+                            .clicked()
+                        {
+                            self.filter = 0;
+                            self.only_my_jobs = false;
+                            self.only_gpu_jobs = false;
+                            self.search.clear();
+                        }
                     });
                     ui.add(
                         GlassTextField::new(&mut self.search)
@@ -670,7 +729,54 @@ impl StudioApp {
         }
 
         let filter = self.filter;
+        let only_my_jobs = self.only_my_jobs;
+        let only_gpu_jobs = self.only_gpu_jobs;
         let needle = self.search.to_lowercase();
+        let mut visible_indices: Vec<usize> = self
+            .jobs
+            .iter()
+            .enumerate()
+            .filter_map(|(index, job)| {
+                let status_ok = match filter {
+                    1 => matches!(job.status, JobStatus::Rendering | JobStatus::Queued),
+                    2 => job.status == JobStatus::Done,
+                    3 => job.status == JobStatus::Failed,
+                    _ => true,
+                };
+                let mine_ok = !only_my_jobs || index.is_multiple_of(2);
+                let gpu_ok = !only_gpu_jobs || job.engine == "Cycles";
+                let search_ok = needle.is_empty() || job.name.to_lowercase().contains(&needle);
+                (status_ok && mine_ok && gpu_ok && search_ok).then_some(index)
+            })
+            .collect();
+        match self.sort {
+            1 => visible_indices.sort_by(|&a, &b| {
+                self.jobs[b]
+                    .progress
+                    .total_cmp(&self.jobs[a].progress)
+                    .then_with(|| a.cmp(&b))
+            }),
+            2 => visible_indices.sort_by(|&a, &b| {
+                self.jobs[a]
+                    .name
+                    .cmp(self.jobs[b].name)
+                    .then_with(|| a.cmp(&b))
+            }),
+            _ => {
+                let rank = |s: JobStatus| match s {
+                    JobStatus::Rendering => 0_u8,
+                    JobStatus::Queued => 1,
+                    JobStatus::Failed => 2,
+                    JobStatus::Done => 3,
+                };
+                visible_indices.sort_by(|&a, &b| {
+                    rank(self.jobs[a].status)
+                        .cmp(&rank(self.jobs[b].status))
+                        .then_with(|| a.cmp(&b))
+                });
+            }
+        }
+
         let [ar, ag, ab, _] = theme.palette.accent.to_srgba_unmultiplied();
         let dark = theme.mode == ThemeMode::Dark;
         let (soft, strong) = if dark { (20, 41) } else { (13, 26) };
@@ -679,17 +785,8 @@ impl StudioApp {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                for (index, job) in self.jobs.iter_mut().enumerate() {
-                    let visible = match filter {
-                        1 => matches!(job.status, JobStatus::Rendering | JobStatus::Queued),
-                        2 => job.status == JobStatus::Done,
-                        3 => job.status == JobStatus::Failed,
-                        _ => true,
-                    } && (needle.is_empty()
-                        || job.name.to_lowercase().contains(&needle));
-                    if !visible {
-                        continue;
-                    }
+                for index in visible_indices {
+                    let job = &mut self.jobs[index];
                     let (row, response) =
                         ui.allocate_exact_size(vec2(full.width(), 52.0), Sense::click());
                     if response.clicked() {
@@ -836,7 +933,34 @@ impl StudioApp {
                 {
                     self.set_checked_status(JobStatus::Queued);
                 }
-                ui.add(GlassButton::ghost("Prioritize").min_size(small));
+                if ui
+                    .add(GlassButton::ghost("Prioritize").min_size(small))
+                    .clicked()
+                {
+                    let count = self.jobs.iter().filter(|j| j.checked).count();
+                    let focused_name = self.jobs.get(self.focused).map(|j| j.name);
+                    let mut prioritized = Vec::with_capacity(self.jobs.len());
+                    let mut remaining = Vec::with_capacity(self.jobs.len());
+                    for mut job in self.jobs.drain(..) {
+                        if job.checked {
+                            job.checked = false;
+                            prioritized.push(job);
+                        } else {
+                            remaining.push(job);
+                        }
+                    }
+                    prioritized.extend(remaining);
+                    self.jobs = prioritized;
+                    if let Some(name) = focused_name
+                        && let Some(pos) = self.jobs.iter().position(|j| j.name == name)
+                    {
+                        self.focused = pos;
+                    }
+                    self.toasts.add(Toast::info(format!(
+                        "Prioritized {count} render{}",
+                        if count == 1 { "" } else { "s" }
+                    )));
+                }
                 if ui
                     .add(GlassButton::ghost("Cancel").min_size(small))
                     .clicked()
@@ -872,7 +996,8 @@ impl StudioApp {
     fn inspector(&mut self, ui: &mut Ui, rect: Rect) {
         let theme = self.theme.clone();
         let ctx = ui.ctx().clone();
-        let job = self.jobs[self.focused.min(self.jobs.len() - 1)].clone();
+        let focused_idx = self.focused.min(self.jobs.len().saturating_sub(1));
+        let job = self.jobs[focused_idx].clone();
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             ui.set_clip_rect(rect);
             // Header.
@@ -920,8 +1045,41 @@ impl StudioApp {
                 |ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
                     let w = (ui.available_width() - 8.0) * 0.5;
-                    ui.add(GlassButton::secondary("Pause").min_size(vec2(w, 34.0)));
-                    ui.add(GlassButton::primary("Apply changes").min_size(vec2(w, 34.0)));
+                    let pause_label = if job.status == JobStatus::Rendering {
+                        "Pause"
+                    } else {
+                        "Resume"
+                    };
+                    if ui
+                        .add(GlassButton::secondary(pause_label).min_size(vec2(w, 34.0)))
+                        .clicked()
+                    {
+                        let target = &mut self.jobs[focused_idx];
+                        if target.status == JobStatus::Rendering {
+                            target.status = JobStatus::Queued;
+                            target.eta = "Paused";
+                            self.toasts
+                                .add(Toast::info("Render paused").body(target.name));
+                        } else {
+                            target.status = JobStatus::Rendering;
+                            target.eta = "24 min";
+                            self.toasts
+                                .add(Toast::info("Render resumed").body(target.name));
+                        }
+                    }
+                    if ui
+                        .add(GlassButton::primary("Apply changes").min_size(vec2(w, 34.0)))
+                        .clicked()
+                    {
+                        const RES: [&str; 3] = ["1080p", "1440p", "4K"];
+                        let res = RES[self.resolution.min(RES.len() - 1)];
+                        self.jobs[focused_idx].resolution = res;
+                        self.toasts
+                            .add(Toast::success("Settings applied").body(format!(
+                                "{} · {res} · {:.0} samples",
+                                self.jobs[focused_idx].name, self.samples
+                            )));
+                    }
                 },
             );
 

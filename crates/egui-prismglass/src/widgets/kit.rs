@@ -140,13 +140,15 @@ impl GlassListRow {
 
     /// Allocates and paints the row background, returning its rect and response.
     fn paint_background(&self, ui: &mut Ui, theme: &PrismTheme) -> (Rect, Response) {
+        let enabled = ui.is_enabled();
         let height = self.resolved_height();
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         let label = self.title.clone().unwrap_or_default();
         let selected = self.selected;
-        response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label.clone()));
-        if response.hovered() {
+        response
+            .widget_info(|| WidgetInfo::selected(Role::Button, enabled, selected, label.clone()));
+        if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if ui.is_rect_visible(rect) {
@@ -163,7 +165,7 @@ impl GlassListRow {
                     );
                     ui.painter().rect_filled(bar, 2.0, color);
                 }
-            } else if response.hovered() {
+            } else if enabled && response.hovered() {
                 ui.painter().rect_filled(rect, cr, theme.neutrals.hover);
             }
         }
@@ -175,9 +177,10 @@ impl GlassListRow {
     pub fn show(self, ui: &mut Ui, add_contents: impl FnOnce(&mut Ui)) -> Response {
         let theme = PrismTheme::from_ctx(ui.ctx());
         let (rect, response) = self.paint_background(ui, &theme);
+        let pad_x = (rect.width() * 0.5).min(10.0);
         let mut child = ui.new_child(
             UiBuilder::new()
-                .max_rect(rect.shrink2(vec2(10.0, 0.0)))
+                .max_rect(rect.shrink2(vec2(pad_x, 0.0)))
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         add_contents(&mut child);
@@ -194,7 +197,7 @@ impl Widget for GlassListRow {
         }
         let painter = ui.painter();
         let ctx = ui.ctx();
-        let hovered = response.hovered();
+        let hovered = ui.is_enabled() && response.hovered();
         let strong = self.selected || hovered;
         let mut x = rect.left() + 12.0;
         if let Some(icon) = self.icon {
@@ -218,40 +221,44 @@ impl Widget for GlassListRow {
                 theme.palette.text_muted,
             )
         });
-        let right = rect.right() - 12.0 - trailing.as_ref().map_or(0.0, |g| g.size().x + 10.0);
+        let right =
+            (rect.right() - 12.0 - trailing.as_ref().map_or(0.0, |g| g.size().x + 10.0)).max(x);
         let max_w = (right - x).max(0.0);
 
-        let title = self.title.as_ref().map(|t| {
-            painter.layout(
-                t.clone(),
-                prism_font(ctx, 13.0, FontWeight::Medium),
-                theme.palette.text_primary,
-                max_w,
-            )
-        });
-        let subtitle = self.subtitle.as_ref().map(|t| {
-            painter.layout(
-                t.clone(),
-                prism_font(ctx, 11.5, FontWeight::Regular),
-                theme.palette.text_muted,
-                max_w,
-            )
-        });
-        let title_h = title.as_ref().map_or(0.0, |g| g.size().y);
-        let sub_h = subtitle.as_ref().map_or(0.0, |g| g.size().y + 1.0);
-        let mut y = rect.center().y - f32::midpoint(title_h, sub_h);
-        let clip = painter.with_clip_rect(Rect::from_x_y_ranges(x..=right, rect.y_range()));
-        if let Some(g) = title {
-            let color = if strong {
-                theme.palette.text_primary
-            } else {
-                blend(theme.palette.text_primary, theme.palette.text_secondary)
-            };
-            clip.galley_with_override_text_color(pos2(x, y), g, color);
-            y += title_h + 1.0;
-        }
-        if let Some(g) = subtitle {
-            clip.galley(pos2(x, y), g, theme.palette.text_muted);
+        if max_w > 1.0 {
+            let wrap_w = max_w.max(24.0);
+            let title = self.title.as_ref().map(|t| {
+                painter.layout(
+                    t.clone(),
+                    prism_font(ctx, 13.0, FontWeight::Medium),
+                    theme.palette.text_primary,
+                    wrap_w,
+                )
+            });
+            let subtitle = self.subtitle.as_ref().map(|t| {
+                painter.layout(
+                    t.clone(),
+                    prism_font(ctx, 11.5, FontWeight::Regular),
+                    theme.palette.text_muted,
+                    wrap_w,
+                )
+            });
+            let title_h = title.as_ref().map_or(0.0, |g| g.size().y);
+            let sub_h = subtitle.as_ref().map_or(0.0, |g| g.size().y + 1.0);
+            let mut y = rect.center().y - f32::midpoint(title_h, sub_h);
+            let clip = painter.with_clip_rect(Rect::from_x_y_ranges(x..=right, rect.y_range()));
+            if let Some(g) = title {
+                let color = if strong {
+                    theme.palette.text_primary
+                } else {
+                    blend(theme.palette.text_primary, theme.palette.text_secondary)
+                };
+                clip.galley_with_override_text_color(pos2(x, y), g, color);
+                y += title_h + 1.0;
+            }
+            if let Some(g) = subtitle {
+                clip.galley(pos2(x, y), g, theme.palette.text_muted);
+            }
         }
         if let Some(g) = trailing {
             let pos = pos2(
@@ -332,6 +339,7 @@ impl GlassChip {
 impl Widget for GlassChip {
     fn ui(self, ui: &mut Ui) -> Response {
         let theme = PrismTheme::from_ctx(ui.ctx());
+        let enabled = ui.is_enabled();
         let color = match (self.color, self.selected) {
             (Some(c), _) => c,
             (None, Some(true)) => theme.palette.accent,
@@ -370,10 +378,10 @@ impl Widget for GlassChip {
         let label = self.text.clone();
         let selected = self.selected;
         response.widget_info(|| match selected {
-            Some(on) => WidgetInfo::selected(Role::Button, true, on, label.clone()),
-            None => WidgetInfo::labeled(Role::Label, true, label.clone()),
+            Some(on) => WidgetInfo::selected(Role::Button, enabled, on, label.clone()),
+            None => WidgetInfo::labeled(Role::Label, enabled, label.clone()),
         });
-        if self.selected.is_some() && response.hovered() {
+        if enabled && self.selected.is_some() && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if ui.is_rect_visible(rect) {
@@ -382,7 +390,7 @@ impl Widget for GlassChip {
             if self.selected == Some(false) {
                 alpha = if dark { 18 } else { 14 };
             }
-            if response.hovered() && self.selected.is_some() {
+            if enabled && response.hovered() && self.selected.is_some() {
                 alpha = alpha.saturating_add(14);
             }
             let cr = CornerRadius::same(5);
@@ -452,6 +460,7 @@ impl GlassKbd {
 impl Widget for GlassKbd {
     fn ui(self, ui: &mut Ui) -> Response {
         let theme = PrismTheme::from_ctx(ui.ctx());
+        let enabled = ui.is_enabled();
         let font = prism_font(ui.ctx(), 10.5, FontWeight::Medium);
         let color = theme.palette.text_secondary;
         let galleys: Vec<_> = self
@@ -467,7 +476,7 @@ impl Widget for GlassKbd {
         let total = widths.iter().sum::<f32>() + gap * (widths.len().saturating_sub(1)) as f32;
         let (rect, response) = ui.allocate_exact_size(vec2(total, 18.0), Sense::hover());
         let label = self.keys.join("+");
-        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, label.clone()));
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, enabled, label.clone()));
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
             let mut x = rect.left();
@@ -548,18 +557,18 @@ impl GlassEmptyState {
             let inner = ui
                 .horizontal(|ui| {
                     // `vertical_centered` only centers single widgets; center the row by hand.
-                    let row_w = ui
-                        .ctx()
-                        .data(|d| d.get_temp::<f32>(ui.unique_id().with("empty_state_actions_w")));
+                    let key = ui.unique_id().with("empty_state_actions_w");
+                    let row_w = ui.ctx().data(|d| d.get_temp::<f32>(key));
                     if let Some(w) = row_w {
                         ui.add_space(((ui.available_width() - w) * 0.5).max(0.0));
                     }
                     let start = ui.cursor().min.x;
                     let r = add_actions(ui);
-                    let w = ui.min_rect().right() - start;
-                    ui.ctx().data_mut(|d| {
-                        d.insert_temp(ui.unique_id().with("empty_state_actions_w"), w)
-                    });
+                    let w = (ui.min_rect().right() - start).max(0.0);
+                    ui.ctx().data_mut(|d| d.insert_temp(key, w));
+                    if row_w.is_none_or(|prev| (prev - w).abs() > 0.5) {
+                        ui.ctx().request_repaint();
+                    }
                     r
                 })
                 .inner;

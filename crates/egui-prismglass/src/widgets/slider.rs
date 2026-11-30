@@ -63,16 +63,97 @@ impl<'a> GlassSlider<'a> {
     }
 }
 
+fn normalize_slider_range(range: &RangeInclusive<f32>) -> (f32, f32, f32) {
+    let a = *range.start();
+    let b = *range.end();
+    let (min, max) = if a <= b { (a, b) } else { (b, a) };
+    let span = max - min;
+    (min, max, span)
+}
+
+fn update_slider_interaction(
+    ui: &Ui,
+    value: &mut f32,
+    bounds: (f32, f32),
+    rail_x: (f32, f32),
+    response: &mut Response,
+) {
+    let (min, max) = bounds;
+    let (rail_min_x, rail_max_x) = rail_x;
+    let span = max - min;
+    let enabled = ui.is_enabled();
+    if enabled && (response.hovered() || response.dragged()) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    if !enabled || span <= 0.0 || !span.is_finite() {
+        return;
+    }
+
+    if (response.dragged() || response.clicked())
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let norm = ((pointer.x - rail_min_x) / (rail_max_x - rail_min_x)).clamp(0.0, 1.0);
+        let next = min + norm * span;
+        if !value.is_finite() || (*value - next).abs() > f32::EPSILON {
+            *value = next;
+            response.mark_changed();
+        }
+    }
+
+    if response.has_focus() {
+        let cur = if value.is_finite() {
+            value.clamp(min, max)
+        } else {
+            min
+        };
+        let next = ui.ctx().input_mut(|i| {
+            let step = if i.modifiers.shift {
+                span * 0.1
+            } else {
+                span * 0.01
+            };
+            if i.consume_key(i.modifiers, egui::Key::ArrowRight)
+                || i.consume_key(i.modifiers, egui::Key::ArrowUp)
+            {
+                Some((cur + step).clamp(min, max))
+            } else if i.consume_key(i.modifiers, egui::Key::ArrowLeft)
+                || i.consume_key(i.modifiers, egui::Key::ArrowDown)
+            {
+                Some((cur - step).clamp(min, max))
+            } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
+                Some(min)
+            } else if i.consume_key(egui::Modifiers::NONE, egui::Key::End) {
+                Some(max)
+            } else {
+                None
+            }
+        });
+        if let Some(next) = next
+            && (!value.is_finite() || (*value - next).abs() > f32::EPSILON)
+        {
+            *value = next;
+            response.mark_changed();
+        }
+    }
+}
+
+fn slider_norm(value: f32, min: f32, span: f32) -> f32 {
+    if span > 0.0 && span.is_finite() && value.is_finite() {
+        ((value - min) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 impl Widget for GlassSlider<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let theme = PrismTheme::from_ctx(ui.ctx());
         if theme.surface_style.is_prism() {
             return self.prism_ui(ui, &theme);
         }
+        let enabled = ui.is_enabled();
         let accent = self.accent.unwrap_or(theme.palette.accent);
-        let min = *self.range.start();
-        let max = *self.range.end();
-        let span = (max - min).max(f32::EPSILON);
+        let (min, max, span) = normalize_slider_range(&self.range);
 
         let has_header = self.label.is_some();
         let header_h = if has_header { 20.0 } else { 0.0 };
@@ -92,22 +173,23 @@ impl Widget for GlassSlider<'_> {
         let rail_min_x = track_rect.min.x + thumb_r;
         let rail_max_x = (track_rect.max.x - thumb_r).max(rail_min_x + 1.0);
 
-        if response.hovered() || response.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-        }
+        update_slider_interaction(
+            ui,
+            self.value,
+            (min, max),
+            (rail_min_x, rail_max_x),
+            &mut response,
+        );
 
-        if (response.dragged() || response.clicked())
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            let norm = ((pointer.x - rail_min_x) / (rail_max_x - rail_min_x)).clamp(0.0, 1.0);
-            let next = min + norm * span;
-            if (*self.value - next).abs() > f32::EPSILON {
-                *self.value = next;
-                response.mark_changed();
-            }
-        }
-
-        let norm = ((*self.value - min) / span).clamp(0.0, 1.0);
+        let value = *self.value;
+        response.widget_info(|| {
+            egui::WidgetInfo::slider(
+                enabled,
+                f64::from(if value.is_finite() { value } else { min }),
+                self.label.clone().unwrap_or_default(),
+            )
+        });
+        let norm = slider_norm(value, min, span);
 
         if ui.is_rect_visible(outer_rect) {
             // Optional header with label on the left and tabular readout on the right.
@@ -122,8 +204,8 @@ impl Widget for GlassSlider<'_> {
                 );
 
                 let formatted = match &self.suffix {
-                    Some(suf) => format!("{:.prec$}{suf}", *self.value, prec = self.decimals),
-                    None => format!("{:.prec$}", *self.value, prec = self.decimals),
+                    Some(suf) => format!("{value:.prec$}{suf}", prec = self.decimals),
+                    None => format!("{value:.prec$}", prec = self.decimals),
                 };
                 ui.painter().text(
                     pos2(outer_rect.max.x, header_y),
@@ -159,7 +241,7 @@ impl Widget for GlassSlider<'_> {
 
             // Minimal Apple-style circular white thumb with subtle hairline border.
             let thumb_center = pos2(thumb_x, center_y);
-            let active = response.hovered() || response.dragged();
+            let active = enabled && (response.hovered() || response.dragged());
             if active {
                 ui.painter()
                     .circle_filled(thumb_center, thumb_r + 4.0, scale_alpha(accent, 0.18));
@@ -184,10 +266,9 @@ impl GlassSlider<'_> {
         use super::prism_paint::{knob, track_color};
         use crate::typography::{FontWeight, prism_font, prism_numeric_font};
 
+        let enabled = ui.is_enabled();
         let accent = self.accent.unwrap_or(theme.palette.accent);
-        let min = *self.range.start();
-        let max = *self.range.end();
-        let span = (max - min).max(f32::EPSILON);
+        let (min, max, span) = normalize_slider_range(&self.range);
         let header_h = if self.label.is_some() { 22.0 } else { 0.0 };
         let width = ui.available_width().max(120.0);
         let (outer_rect, mut response) =
@@ -200,28 +281,23 @@ impl GlassSlider<'_> {
         let rail_min_x = track_rect.min.x + thumb_r;
         let rail_max_x = (track_rect.max.x - thumb_r).max(rail_min_x + 1.0);
 
-        if response.hovered() || response.dragged() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-        }
-        if (response.dragged() || response.clicked())
-            && let Some(pointer) = response.interact_pointer_pos()
-        {
-            let norm = ((pointer.x - rail_min_x) / (rail_max_x - rail_min_x)).clamp(0.0, 1.0);
-            let next = min + norm * span;
-            if (*self.value - next).abs() > f32::EPSILON {
-                *self.value = next;
-                response.mark_changed();
-            }
-        }
+        update_slider_interaction(
+            ui,
+            self.value,
+            (min, max),
+            (rail_min_x, rail_max_x),
+            &mut response,
+        );
+
         let value = *self.value;
         response.widget_info(|| {
             egui::WidgetInfo::slider(
-                ui.is_enabled(),
-                f64::from(value),
+                enabled,
+                f64::from(if value.is_finite() { value } else { min }),
                 self.label.clone().unwrap_or_default(),
             )
         });
-        let norm = ((value - min) / span).clamp(0.0, 1.0);
+        let norm = slider_norm(value, min, span);
 
         if ui.is_rect_visible(outer_rect) {
             let painter = ui.painter();
@@ -256,11 +332,99 @@ impl GlassSlider<'_> {
                 painter.rect_filled(filled, CornerRadius::same(2), accent);
             }
             let center = pos2(thumb_x, cy);
-            if response.hovered() || response.dragged() {
+            if enabled && (response.hovered() || response.dragged()) {
                 painter.circle_filled(center, thumb_r + 4.0, scale_alpha(accent, 0.18));
             }
             knob(painter, center, thumb_r);
         }
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slider_recovers_from_nan_and_handles_degenerate_ranges() {
+        let ctx = egui::Context::default();
+        PrismTheme::prism_dark().apply(&ctx);
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0));
+
+        // 1. Degenerate range (10..=10) must not mutate or mark changed.
+        let mut flat = 10.0_f32;
+        let mut changed = false;
+        let mut center = egui::Pos2::ZERO;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let r = ui.add(GlassSlider::new(&mut flat, 10.0..=10.0));
+                center = r.rect.center();
+            },
+        );
+        out.textures_delta.clear();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![
+                    egui::Event::PointerMoved(center),
+                    egui::Event::PointerButton {
+                        pos: center,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                    egui::Event::PointerButton {
+                        pos: center,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+                ..Default::default()
+            },
+            |ui| {
+                changed = ui.add(GlassSlider::new(&mut flat, 10.0..=10.0)).changed();
+            },
+        );
+        out.textures_delta.clear();
+        assert!(!changed);
+        assert_eq!(flat, 10.0);
+
+        // 2. NaN value recovers on click/keyboard.
+        let mut nan_val = f32::NAN;
+        let mut id = egui::Id::NULL;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                id = ui.add(GlassSlider::new(&mut nan_val, 0.0..=100.0)).id;
+            },
+        );
+        out.textures_delta.clear();
+        ctx.memory_mut(|m| m.request_focus(id));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::End,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                ui.add(GlassSlider::new(&mut nan_val, 0.0..=100.0));
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(nan_val, 100.0);
     }
 }

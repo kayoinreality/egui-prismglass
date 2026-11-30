@@ -2,9 +2,7 @@
 
 #![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
 
-use egui::{
-    Align2, Color32, FontId, Response, Sense, Stroke, Ui, Vec2, Widget, WidgetText, pos2, vec2,
-};
+use egui::{Color32, FontId, Response, Sense, Stroke, Ui, Vec2, Widget, WidgetText, pos2, vec2};
 
 use crate::icons::Icon;
 use crate::painter::paint_glass_gradient_fill;
@@ -180,42 +178,44 @@ impl Widget for GlassButton {
         if theme.surface_style.is_prism() {
             return self.prism_ui(ui, &theme);
         }
+        let enabled = self.enabled && ui.is_enabled();
         let min_size = self.min_size.unwrap_or(vec2(0.0, 34.0));
         let padding = vec2(16.0, 8.0);
 
-        let label_text = self.label_text();
+        let accessible_label = self.text.text().to_owned();
         let icon_slot = self.icon_slot();
 
         let font_id = FontId::proportional(self.font_size);
-        let galley =
-            ui.painter()
-                .layout_no_wrap(label_text, font_id.clone(), theme.palette.text_primary);
+        let galley = self.layout_label(ui, font_id, enabled);
 
         let desired = vec2(
             (galley.size().x + icon_slot + padding.x * 2.0).max(min_size.x),
             (galley.size().y + padding.y * 2.0).max(min_size.y),
         );
 
-        let sense = if self.enabled {
-            Sense::click()
+        let (rect, response) = if enabled {
+            ui.allocate_exact_size(desired, Sense::click())
         } else {
-            Sense::hover()
+            ui.add_enabled_ui(false, |ui| ui.allocate_exact_size(desired, Sense::click()))
+                .inner
         };
-        let (rect, response) = ui.allocate_exact_size(desired, sense);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, accessible_label.clone())
+        });
 
-        if self.enabled && response.hovered() {
+        if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
 
         if ui.is_rect_visible(rect) {
-            let hovered = self.enabled && response.hovered();
-            let pressed = self.enabled && response.is_pointer_button_down_on();
+            let hovered = enabled && response.hovered();
+            let pressed = enabled && response.is_pointer_button_down_on();
             let corner_radius = if self.pill {
                 rect.height() * 0.5
             } else {
                 theme.radius.md * theme.radius_scale.clamp(0.4, 1.5)
             };
-            let alpha_mult = if self.enabled { 1.0 } else { 0.42 };
+            let alpha_mult = if enabled { 1.0 } else { 0.42 };
 
             if let Some(custom_tint) = self.custom_tint {
                 let mut tokens = theme.surface(crate::tokens::GlassElevation::Floating);
@@ -256,31 +256,24 @@ impl Widget for GlassButton {
                 tokens.border = Color32::from_rgba_unmultiplied(255, 255, 255, 92);
                 tokens.grain_intensity = 0.004;
 
-                let btn_id = ui.make_persistent_id((
-                    "prism_tinted_btn",
-                    rect.min.x as i32,
-                    rect.min.y as i32,
-                ));
+                let btn_id = response.id.with("prism_tinted_btn");
                 let shapes =
                     crate::blur::resolve_glass_surface_shapes(ui, btn_id, rect, &tokens, &theme);
                 ui.painter().add(egui::Shape::Vec(shapes));
 
-                let text_pos = pos2(
+                let ink = scale_alpha(contrast_ink(custom_tint), alpha_mult);
+                let text_center = pos2(
                     rect.center().x + icon_slot * 0.5,
                     rect.center().y + if pressed { 0.5 } else { 0.0 },
                 );
-                self.paint_vector_icon(
-                    ui.painter(),
-                    text_pos,
-                    galley.size().x,
-                    scale_alpha(Color32::WHITE, alpha_mult),
-                );
-                ui.painter().text(
-                    text_pos,
-                    Align2::CENTER_CENTER,
-                    galley.text(),
-                    font_id,
-                    scale_alpha(Color32::WHITE, alpha_mult),
+                self.paint_vector_icon(ui.painter(), text_center, galley.size().x, ink);
+                ui.painter().galley(
+                    pos2(
+                        text_center.x - galley.size().x * 0.5,
+                        text_center.y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    ink,
                 );
             } else {
                 let (fill_col, border_col, inner_edge, text_col) =
@@ -351,27 +344,34 @@ impl Widget for GlassButton {
                     );
                 }
 
-                let text_pos = pos2(
+                let ink = scale_alpha(text_col, alpha_mult);
+                let text_center = pos2(
                     rect.center().x + icon_slot * 0.5,
                     rect.center().y + if pressed { 0.5 } else { 0.0 },
                 );
-                self.paint_vector_icon(
-                    ui.painter(),
-                    text_pos,
-                    galley.size().x,
-                    scale_alpha(text_col, alpha_mult),
-                );
-                ui.painter().text(
-                    text_pos,
-                    Align2::CENTER_CENTER,
-                    galley.text(),
-                    font_id,
-                    scale_alpha(text_col, alpha_mult),
+                self.paint_vector_icon(ui.painter(), text_center, galley.size().x, ink);
+                ui.painter().galley(
+                    pos2(
+                        text_center.x - galley.size().x * 0.5,
+                        text_center.y - galley.size().y * 0.5,
+                    ),
+                    galley,
+                    ink,
                 );
             }
         }
 
         response
+    }
+}
+
+fn contrast_ink(bg: Color32) -> Color32 {
+    let [r, g, b, _] = bg.to_srgba_unmultiplied();
+    let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+    if luma > 160.0 {
+        Color32::from_rgb(17, 17, 20)
+    } else {
+        Color32::WHITE
     }
 }
 
@@ -448,7 +448,8 @@ fn resolve_button_colors(
             } else {
                 base
             };
-            let text_col = if theme.accent_palette == crate::tokens::AccentPalette::Graphite
+            let text_col = if variant == GlassButtonVariant::Accent
+                && theme.accent_palette == crate::tokens::AccentPalette::Graphite
                 && theme.mode == ThemeMode::Dark
             {
                 Color32::from_rgb(18, 20, 26)
@@ -603,11 +604,69 @@ fn resolve_button_colors(
 }
 
 impl GlassButton {
-    /// The label as laid out: glyph icons are prefixed to the text (v0.3 behavior).
-    fn label_text(&self) -> String {
-        match &self.icon {
-            Some(ButtonIcon::Glyph(ic)) => format!("{ic}  {}", self.text.text()),
-            _ => self.text.text().to_owned(),
+    /// Lays out the button label while preserving [`egui::RichText`] / [`egui::text::LayoutJob`]
+    /// formatting (underline, strikethrough, explicit color/font) and defaulting uncolored text
+    /// to [`Color32::PLACEHOLDER`] so the button's resolved ink color applies automatically.
+    fn layout_label(
+        &self,
+        ui: &Ui,
+        font_id: FontId,
+        enabled: bool,
+    ) -> std::sync::Arc<egui::Galley> {
+        let glyph_prefix = match &self.icon {
+            Some(ButtonIcon::Glyph(ic)) => Some(format!("{ic}  ")),
+            _ => None,
+        };
+        match &self.text {
+            WidgetText::Text(plain) => {
+                let text = match glyph_prefix {
+                    Some(prefix) => format!("{prefix}{plain}"),
+                    None => plain.clone(),
+                };
+                ui.painter()
+                    .layout_no_wrap(text, font_id, Color32::PLACEHOLDER)
+            }
+            WidgetText::RichText(_) | WidgetText::LayoutJob(_) => {
+                let mut style = (**ui.style()).clone();
+                style.visuals.override_text_color = None;
+                let mut job = std::sync::Arc::unwrap_or_clone(self.text.clone().into_layout_job(
+                    &style,
+                    font_id.clone().into(),
+                    ui.text_valign(),
+                ));
+                if let Some(prefix) = glyph_prefix {
+                    let prefix_len = prefix.len();
+                    job.text.insert_str(0, &prefix);
+                    for sec in &mut job.sections {
+                        sec.byte_range.start =
+                            egui::text::ByteIndex(sec.byte_range.start.0 + prefix_len);
+                        sec.byte_range.end =
+                            egui::text::ByteIndex(sec.byte_range.end.0 + prefix_len);
+                    }
+                    job.sections.insert(
+                        0,
+                        egui::text::LayoutSection {
+                            leading_space: 0.0,
+                            byte_range: egui::text::ByteIndex(0)..egui::text::ByteIndex(prefix_len),
+                            format: egui::text::TextFormat {
+                                font_id,
+                                color: Color32::PLACEHOLDER,
+                                ..Default::default()
+                            },
+                        },
+                    );
+                }
+                if !enabled {
+                    for sec in &mut job.sections {
+                        if sec.format.color != Color32::PLACEHOLDER {
+                            sec.format.color = scale_alpha(sec.format.color, 0.42);
+                        }
+                    }
+                }
+                job.wrap = egui::text::TextWrapping::no_max_width();
+                ui.painter().layout_job(job)
+            }
+            WidgetText::Galley(galley) => std::sync::Arc::clone(galley),
         }
     }
 
@@ -650,12 +709,11 @@ impl GlassButton {
         use super::prism_paint::{control_colors, drop_shadow, fill, shade, top_highlight};
         use crate::typography::{FontWeight, prism_font};
 
+        let enabled = self.enabled && ui.is_enabled();
         let font_id = prism_font(ui.ctx(), self.font_size, FontWeight::Medium);
-        let label_text = self.label_text();
+        let accessible_label = self.text.text().to_owned();
         let icon_slot = self.icon_slot();
-        let galley = ui
-            .painter()
-            .layout_no_wrap(label_text, font_id, theme.palette.text_primary);
+        let galley = self.layout_label(ui, font_id, enabled);
         let min_size = self.min_size.unwrap_or(vec2(0.0, 32.0));
         let desired = vec2(
             (galley.size().x
@@ -668,27 +726,30 @@ impl GlassButton {
             .max(min_size.x),
             (galley.size().y + 12.0).max(min_size.y),
         );
-        let sense = if self.enabled {
-            Sense::click()
+        let (rect, response) = if enabled {
+            ui.allocate_exact_size(desired, Sense::click())
         } else {
-            Sense::hover()
+            ui.add_enabled_ui(false, |ui| ui.allocate_exact_size(desired, Sense::click()))
+                .inner
         };
-        let (rect, response) = ui.allocate_exact_size(desired, sense);
-        if self.enabled && response.hovered() {
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, enabled, accessible_label.clone())
+        });
+        if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if !ui.is_rect_visible(rect) {
             return response;
         }
 
-        let hovered = self.enabled && response.hovered();
-        let pressed = self.enabled && response.is_pointer_button_down_on();
+        let hovered = enabled && response.hovered();
+        let pressed = enabled && response.is_pointer_button_down_on();
         let radius = if self.pill {
             rect.height() * 0.5
         } else {
             theme.radius.md * theme.radius_scale.clamp(0.0, 2.0)
         };
-        let alpha = if self.enabled { 1.0 } else { 0.42 };
+        let alpha = if enabled { 1.0 } else { 0.42 };
         let dark = theme.mode == ThemeMode::Dark;
         let painter = ui.painter();
 
@@ -735,7 +796,9 @@ impl GlassButton {
                 radius,
                 Color32::from_rgba_unmultiplied(255, 255, 255, (46.0 * alpha) as u8),
             );
-            if self.custom_tint.is_some() || self.variant == GlassButtonVariant::Danger {
+            if let Some(tint) = self.custom_tint {
+                contrast_ink(tint)
+            } else if self.variant == GlassButtonVariant::Danger {
                 Color32::WHITE
             } else {
                 theme.on_accent()
@@ -788,6 +851,7 @@ impl GlassButton {
             theme.palette.text_primary
         };
 
+        let ink = scale_alpha(text_color, alpha);
         let text_pos = pos2(
             rect.center().x + icon_slot * 0.5 - galley.size().x * 0.5,
             rect.center().y - galley.size().y * 0.5 + if pressed { 0.5 } else { 0.0 },
@@ -799,9 +863,51 @@ impl GlassButton {
                 rect.center().y + if pressed { 0.5 } else { 0.0 },
             ),
             galley.size().x,
-            scale_alpha(text_color, alpha),
+            ink,
         );
-        painter.galley_with_override_text_color(text_pos, galley, scale_alpha(text_color, alpha));
+        painter.galley(text_pos, galley, ink);
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AccentPalette;
+
+    #[test]
+    fn disabled_button_reports_response_disabled() {
+        let ctx = egui::Context::default();
+        for theme in [PrismTheme::prism_dark(), PrismTheme::onyx()] {
+            theme.apply(&ctx);
+            let mut enabled_flag = true;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let resp = ui.add(GlassButton::primary("Save").enabled(false));
+                enabled_flag = resp.enabled();
+            });
+            out.textures_delta.clear();
+            assert!(
+                !enabled_flag,
+                "disabled GlassButton must report response.enabled() == false"
+            );
+        }
+    }
+
+    #[test]
+    fn danger_button_uses_white_text_under_graphite_dark() {
+        let mut theme = PrismTheme::onyx();
+        theme.set_accent_palette(AccentPalette::Graphite);
+        let (_, _, _, text_col) =
+            resolve_button_colors(&theme, GlassButtonVariant::Danger, false, false, false);
+        assert_eq!(text_col, Color32::WHITE);
+    }
+
+    #[test]
+    fn light_custom_tint_selects_dark_ink() {
+        assert_eq!(
+            contrast_ink(Color32::from_rgb(250, 224, 90)),
+            Color32::from_rgb(17, 17, 20)
+        );
+        assert_eq!(contrast_ink(Color32::from_rgb(30, 64, 175)), Color32::WHITE);
     }
 }

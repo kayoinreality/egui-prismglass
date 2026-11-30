@@ -20,6 +20,7 @@ pub struct ComponentsPage {
     pub selected_row: usize,
     pub filters: [bool; 3],
     pub modal_open: bool,
+    pub modal_confirm: String,
     pub snap: bool,
     pub hdr: bool,
     pub bitrate: f32,
@@ -40,6 +41,7 @@ impl Default for ComponentsPage {
             selected_row: 0,
             filters: [true, false, true],
             modal_open: false,
+            modal_confirm: String::new(),
             snap: true,
             hdr: false,
             bitrate: 6000.0,
@@ -93,9 +95,10 @@ impl ComponentsPage {
                 .show(ui, |ui| {
                     ui.add_space(20.0);
                     ui.horizontal(|ui| {
-                        ui.add_space(24.0);
+                        let pad_x = if rect.width() < 520.0 { 12.0 } else { 24.0 };
+                        ui.add_space(pad_x);
                         ui.vertical(|ui| {
-                            ui.set_width(rect.width() - 48.0);
+                            ui.set_width((rect.width() - pad_x * 2.0).max(160.0));
                             self.contents(ui, theme, toasts);
                         });
                     });
@@ -120,32 +123,33 @@ impl ComponentsPage {
         ));
         ui.add_space(16.0);
 
-        let col_w = ((ui.available_width() - 16.0) * 0.5).max(260.0);
         let two_columns = ui.available_width() > 620.0;
-        let column = |ui: &mut Ui, add: &mut dyn FnMut(&mut Ui)| {
-            if two_columns {
+        if two_columns {
+            let col_w = ((ui.available_width() - 16.0) * 0.5).max(260.0);
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
                 ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
                     ui.set_width(col_w);
-                    add(ui);
+                    self.inputs(ui, theme);
+                    ui.add_space(16.0);
+                    self.overlays(ui, theme, toasts);
                 });
-            } else {
-                add(ui);
-            }
-        };
-
-        ui.horizontal_top(|ui| {
-            ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
-            column(ui, &mut |ui| {
-                self.inputs(ui, theme);
-                ui.add_space(16.0);
-                self.overlays(ui, theme, toasts);
+                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(col_w);
+                    self.kit(ui, theme);
+                    ui.add_space(16.0);
+                    Self::buttons(ui, theme, toasts);
+                });
             });
-            column(ui, &mut |ui| {
-                self.kit(ui, theme);
-                ui.add_space(16.0);
-                Self::buttons(ui, theme, toasts);
-            });
-        });
+        } else {
+            self.inputs(ui, theme);
+            ui.add_space(16.0);
+            self.overlays(ui, theme, toasts);
+            ui.add_space(16.0);
+            self.kit(ui, theme);
+            ui.add_space(16.0);
+            Self::buttons(ui, theme, toasts);
+        }
         ui.add_space(16.0);
         self.icons(ui, theme);
     }
@@ -334,15 +338,14 @@ impl ComponentsPage {
 
     fn modal(&mut self, ui: &mut Ui, theme: &PrismTheme, toasts: &mut GlassToasts) {
         let mut deleted = false;
-        let _ = GlassModal::new("components-delete")
+        let resp = GlassModal::new("components-delete")
             .title("Delete scene?")
             .description("“Intro” and its 4 sources will be removed. This can't be undone.")
             .icon_colored(Icon::Trash, theme.palette.danger)
             .show(ui.ctx(), &mut self.modal_open, |ui| {
-                let mut confirm = String::new();
                 ui.add(
-                    GlassTextField::new(&mut confirm)
-                        .placeholder("Tab moves focus only inside the dialog")
+                    GlassTextField::new(&mut self.modal_confirm)
+                        .placeholder("Type scene name to confirm (Tab stays inside)")
                         .icon(Icon::Lock),
                 );
                 GlassModal::footer(ui, |ui| {
@@ -355,6 +358,9 @@ impl ComponentsPage {
                     }
                 });
             });
+        if resp.is_some_and(|r| r.closed) {
+            self.modal_confirm.clear();
+        }
         if deleted {
             toasts.add(Toast::success("Scene deleted").duration(3.0));
         }

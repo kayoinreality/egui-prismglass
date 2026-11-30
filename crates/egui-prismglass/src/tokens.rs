@@ -490,8 +490,27 @@ impl GlassSurfaceTokens {
         self
     }
 
+    /// Returns `true` when this surface is an opaque solid/neumorphic fill (`Minimal` or `Layered`).
+    pub(crate) fn is_solid_opaque(&self) -> bool {
+        self.tint.a() == 255 && self.gradient_top.a() == 255 && self.gradient_bottom.a() == 255
+    }
+
     /// Returns an elevated visual variant suitable for hovered interactive surfaces.
     pub fn hovered(mut self) -> Self {
+        if self.is_solid_opaque() {
+            let [r, g, b, _] = self.tint.to_srgba_unmultiplied();
+            let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+            let (target, factor) = if luma < 128.0 {
+                (Color32::WHITE, 0.04)
+            } else {
+                (Color32::BLACK, 0.025)
+            };
+            self.tint = blend_colors(self.tint, target, factor);
+            self.gradient_top = blend_colors(self.gradient_top, target, factor);
+            self.gradient_bottom = blend_colors(self.gradient_bottom, target, factor);
+            self.border = scale_alpha(self.border, 1.35);
+            return self;
+        }
         self.gradient_top = scale_alpha(self.gradient_top, 1.14);
         self.gradient_bottom = scale_alpha(self.gradient_bottom, 1.10);
         self.border = scale_alpha(self.border, 1.38);
@@ -503,6 +522,16 @@ impl GlassSurfaceTokens {
 
     /// Returns a pressed/active visual variant for interactive controls.
     pub fn pressed(mut self) -> Self {
+        if self.is_solid_opaque() {
+            let [r, g, b, _] = self.tint.to_srgba_unmultiplied();
+            let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+            let factor = if luma < 128.0 { 0.08 } else { 0.05 };
+            self.tint = blend_colors(self.tint, Color32::BLACK, factor);
+            self.gradient_top = blend_colors(self.gradient_top, Color32::BLACK, factor);
+            self.gradient_bottom = blend_colors(self.gradient_bottom, Color32::BLACK, factor);
+            self.border = scale_alpha(self.border, 1.5);
+            return self;
+        }
         self.gradient_top = scale_alpha(self.gradient_top, 0.92);
         self.gradient_bottom = scale_alpha(self.gradient_bottom, 1.05);
         self.border = scale_alpha(self.border, 1.5);

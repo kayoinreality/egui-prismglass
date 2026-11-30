@@ -22,10 +22,10 @@ pub(crate) fn fill(painter: &Painter, rect: Rect, radius: f32, fill: Color32, bo
 
 /// A 1px highlight along the top inner edge (the "inset 0 1px 0" sheen of solid buttons).
 pub(crate) fn top_highlight(painter: &Painter, rect: Rect, radius: f32, color: Color32) {
-    if color.a() == 0 || rect.width() < 2.0 * radius + 2.0 {
+    let r = radius.min(rect.height() * 0.5);
+    if color.a() == 0 || rect.width() < 2.0 * r + 2.0 {
         return;
     }
-    let r = radius.min(rect.height() * 0.5);
     let y = rect.min.y + 1.0;
     painter.line_segment(
         [pos2(rect.min.x + r, y), pos2(rect.max.x - r, y)],
