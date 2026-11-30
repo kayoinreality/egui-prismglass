@@ -54,6 +54,7 @@ pub fn paint_glass_surface_ui(
         rect.min.x as i32,
         rect.min.y as i32,
         rect.width() as i32,
+        rect.height() as i32,
     ));
     let shapes = crate::blur::resolve_glass_surface_shapes_with_overlay(
         ui,
@@ -779,13 +780,21 @@ fn directional_bevel_ring_mesh(
     side_color: Color32,
     shadow_rim_color: Color32,
 ) -> Mesh {
-    let outer = rounded_rect_perimeter(rect, radius, CORNER_SEGMENTS);
     let inner_rect = rect.shrink(stroke_width);
     if !inner_rect.is_positive() {
         return Mesh::default();
     }
-    let inner_radius = (radius - stroke_width).max(0.0);
-    let inner = rounded_rect_perimeter(inner_rect, inner_radius, CORNER_SEGMENTS);
+    let outer_r = radius
+        .max(0.0)
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5);
+    let inner_r = (outer_r - stroke_width)
+        .max(0.0)
+        .min(inner_rect.width() * 0.5)
+        .min(inner_rect.height() * 0.5);
+    let rounded = outer_r > 0.5;
+    let outer = rounded_rect_perimeter_mode(rect, outer_r, CORNER_SEGMENTS, rounded);
+    let inner = rounded_rect_perimeter_mode(inner_rect, inner_r, CORNER_SEGMENTS, rounded);
 
     let count = outer.len().min(inner.len());
     let mut mesh = Mesh::default();
@@ -940,8 +949,20 @@ fn get_or_create_grain_texture(ctx: &Context) -> TextureHandle {
 }
 
 fn rounded_rect_perimeter(rect: Rect, radius: f32, corner_segments: usize) -> Vec<Pos2> {
-    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
-    if r <= 0.5 {
+    let r = radius
+        .max(0.0)
+        .min(rect.width() * 0.5)
+        .min(rect.height() * 0.5);
+    rounded_rect_perimeter_mode(rect, r, corner_segments, r > 0.5)
+}
+
+fn rounded_rect_perimeter_mode(
+    rect: Rect,
+    r: f32,
+    corner_segments: usize,
+    rounded: bool,
+) -> Vec<Pos2> {
+    if !rounded {
         return vec![
             rect.left_top(),
             rect.right_top(),
@@ -966,4 +987,41 @@ fn rounded_rect_perimeter(rect: Rect, radius: f32, corner_segments: usize) -> Ve
     }
 
     pts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bevel_ring_mesh_never_mismatches_vertex_counts_for_small_radii() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 100.0));
+        for radius in [0.0_f32, 0.4, 0.5, 0.6, 1.0, 1.5, 2.0, 2.5, 12.0] {
+            let mesh = directional_bevel_ring_mesh(
+                rect,
+                radius,
+                1.0,
+                Color32::WHITE,
+                Color32::GRAY,
+                Color32::BLACK,
+            );
+            let expected_ring_pts = if radius > 0.5 {
+                (CORNER_SEGMENTS + 1) * 4
+            } else {
+                4
+            };
+            assert_eq!(
+                mesh.vertices.len(),
+                expected_ring_pts * 2,
+                "vertex count mismatch at radius={radius}"
+            );
+            for pair in mesh.vertices.as_chunks::<2>().0 {
+                let dist = pair[0].pos.distance(pair[1].pos);
+                assert!(
+                    dist <= 2.5,
+                    "outer/inner vertex pair spanned {dist:.1}pt at radius={radius} (bowtie corruption)"
+                );
+            }
+        }
+    }
 }

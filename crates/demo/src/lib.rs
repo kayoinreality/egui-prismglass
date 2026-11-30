@@ -64,7 +64,7 @@ impl DemoApp {
             animate_orbs: false,
             prompt_input: "Synthesize adaptive liquid-glass tokens for high-DPI desktop apps"
                 .to_owned(),
-            last_action: "PrismGlass v0.2.0 — Real GPU Liquid Glass, Neumorphic Flat & 8 Palettes"
+            last_action: "PrismGlass v0.4.1 — Prism Design Language, v0.4 Kit & GPU Liquid Glass"
                 .to_owned(),
             demo_slider_a: 22.0,
             demo_slider_b: 0.35,
@@ -152,7 +152,7 @@ impl DemoApp {
                             .color(self.theme.palette.text_primary),
                     );
                     ui.label(
-                        RichText::new("Design Kit  v0.2")
+                        RichText::new("Design Kit  v0.4")
                             .size(11.0)
                             .color(self.theme.palette.text_muted),
                     );
@@ -266,7 +266,7 @@ impl DemoApp {
             });
             ui.add_space(2.0);
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                ui.spacing_mut().item_spacing = vec2(5.0, 0.0);
                 for palette_choice in AccentPalette::ALL {
                     let selected = self.theme.accent_palette == palette_choice;
                     let (swatch_rect, resp) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());

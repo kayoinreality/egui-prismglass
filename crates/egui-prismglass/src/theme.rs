@@ -594,7 +594,6 @@ impl PrismTheme {
         theme.palette.canvas_secondary = Color32::from_rgb(13, 16, 24);
         theme.palette.orb_primary = Color32::from_rgb(122, 152, 214);
         theme.palette.orb_secondary = Color32::from_rgb(186, 206, 245);
-        theme.backdrop_scene = BackdropScene::LiquidPrism;
         theme.palette.text_primary = Color32::from_rgb(255, 255, 255);
         theme.palette.text_secondary = Color32::from_rgb(218, 226, 248);
         theme.palette.text_muted = Color32::from_rgb(168, 182, 224);
@@ -1023,9 +1022,14 @@ impl PrismTheme {
     /// Configures `egui`'s [`Visuals`] and spacing to harmonize with `PrismGlass` surfaces
     /// and stores a copy of this theme in context memory for all widgets to read.
     pub fn apply(&self, ctx: &Context) {
-        let previous_was_prism = ctx
-            .data(|data| data.get_temp::<Self>(Id::NULL.with(THEME_STORAGE_ID)))
-            .is_some_and(|prev| prev.surface_style.is_prism());
+        let egui_theme = match self.mode {
+            ThemeMode::Dark => egui::Theme::Dark,
+            ThemeMode::Light => egui::Theme::Light,
+        };
+        ctx.set_theme(egui_theme);
+
+        let previous_was_prism =
+            Self::from_ctx_opt(ctx).is_some_and(|prev| prev.surface_style.is_prism());
 
         if self.surface_style.is_prism() {
             self.apply_prism_style(ctx);
@@ -1057,12 +1061,8 @@ impl PrismTheme {
             ThemeMode::Dark => Color32::from_rgba_unmultiplied(18, 19, 23, 210),
             ThemeMode::Light => Color32::from_rgba_unmultiplied(238, 241, 246, 230),
         };
-        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(
-            self.palette.accent.r(),
-            self.palette.accent.g(),
-            self.palette.accent.b(),
-            64,
-        );
+        let [ar, ag, ab, _] = self.palette.accent.to_srgba_unmultiplied();
+        visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(ar, ag, ab, 64);
         visuals.selection.stroke = Stroke::new(1.0, self.palette.accent);
         visuals.hyperlink_color = self.palette.accent;
         visuals.warn_fg_color = self.palette.warning;
@@ -1109,10 +1109,13 @@ impl PrismTheme {
         });
     }
 
+    pub(crate) fn from_ctx_opt(ctx: &Context) -> Option<Self> {
+        ctx.data(|data| data.get_temp::<Self>(Id::NULL.with(THEME_STORAGE_ID)))
+    }
+
     /// Reads the currently active [`PrismTheme`] from [`egui::Context`], falling back to
     /// [`PrismTheme::prism_dark()`] if [`PrismTheme::apply`] has not been called yet.
     pub fn from_ctx(ctx: &Context) -> Self {
-        ctx.data(|data| data.get_temp::<Self>(Id::NULL.with(THEME_STORAGE_ID)))
-            .unwrap_or_default()
+        Self::from_ctx_opt(ctx).unwrap_or_default()
     }
 }

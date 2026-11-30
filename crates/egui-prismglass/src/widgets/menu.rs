@@ -1,9 +1,10 @@
 //! Floating menus and popovers built on [`egui::Popup`]: [`GlassPopover`], [`GlassMenu`] and
 //! [`MenuItem`].
 //!
-//! Both paint the theme's floating glass (real GPU blur when available) instead of egui's
-//! default popup frame, and keep egui's behavior: click-to-toggle, close on click outside or
-//! `Esc`, keyboard navigation with the arrow keys, and hover-to-open submenus.
+//! Both paint the theme's floating glass (live framebuffer blur under `blur-glow`, or a
+//! translucent frosted glass overlay under `blur-wgpu` so underlying widgets remain visible)
+//! instead of egui's default popup frame, and keep egui's behavior: click-to-toggle, close on
+//! click outside or `Esc`, keyboard navigation with the arrow keys, and hover-to-open submenus.
 
 use egui::containers::menu::{MenuConfig, SubMenu};
 use egui::{
@@ -114,7 +115,8 @@ impl<'a> GlassPopover<'a> {
         } = self;
         popup.show(|ui| {
             let theme = PrismTheme::from_ctx(ui.ctx());
-            let tokens = floating_tokens(&theme, Some(theme.radius.lg.min(14.0)));
+            let radius = (theme.radius.lg.min(14.0) * theme.radius_scale.clamp(0.0, 2.0)).min(24.0);
+            let tokens = floating_tokens(&theme, Some(radius));
             glass_layer(ui, padding, &tokens, |ui| {
                 if let Some(w) = width {
                     ui.set_width(w);
@@ -258,7 +260,8 @@ impl<'a> GlassMenu<'a> {
 
 fn menu_body<R>(ui: &mut Ui, min_width: f32, content: impl FnOnce(&mut Ui) -> R) -> R {
     let theme = PrismTheme::from_ctx(ui.ctx());
-    let tokens = floating_tokens(&theme, Some(theme.radius.md + 3.0));
+    let radius = ((theme.radius.md + 3.0) * theme.radius_scale.clamp(0.0, 2.0)).min(24.0);
+    let tokens = floating_tokens(&theme, Some(radius));
     glass_layer(ui, Margin::same(MENU_MARGIN), &tokens, |ui| {
         ui.set_min_width(min_width);
         ui.spacing_mut().item_spacing.y = 1.0;
@@ -337,6 +340,7 @@ impl Widget for MenuItem {
     fn ui(self, ui: &mut Ui) -> Response {
         let theme = PrismTheme::from_ctx(ui.ctx());
         let ctx = ui.ctx().clone();
+        let enabled = self.enabled && ui.is_enabled();
         let has_slot = self.icon.is_some() || self.checked.is_some();
         let label_galley = ui.painter().layout_no_wrap(
             self.label.clone(),
@@ -355,14 +359,14 @@ impl Widget for MenuItem {
         let right = shortcut_galley.as_ref().map_or(0.0, |g| g.size().x + 24.0)
             + if self.arrow { 18.0 } else { 0.0 };
         let desired = vec2(pad * 2.0 + slot + label_galley.size().x + right, 28.0);
-        let sense = if self.enabled {
-            Sense::click()
+        let response = if enabled {
+            ui.allocate_response(desired, Sense::click())
         } else {
-            Sense::hover()
+            ui.add_enabled_ui(false, |ui| ui.allocate_response(desired, Sense::click()))
+                .inner
         };
-        let response = ui.allocate_response(desired, sense);
         let label = self.label.clone();
-        let (enabled, checked) = (self.enabled, self.checked);
+        let checked = self.checked;
         response.widget_info(|| match checked {
             Some(on) => WidgetInfo::selected(Role::CheckBox, enabled, on, label.clone()),
             None => WidgetInfo::labeled(Role::Button, enabled, label.clone()),
@@ -372,7 +376,7 @@ impl Widget for MenuItem {
             return response;
         }
 
-        let highlighted = self.enabled && (response.hovered() || response.has_focus());
+        let highlighted = enabled && (response.hovered() || response.has_focus());
         let painter = ui.painter();
         if highlighted {
             let bg = if self.danger {
@@ -380,21 +384,19 @@ impl Widget for MenuItem {
             } else {
                 theme.neutrals.selected
             };
-            painter.rect_filled(
-                rect,
-                CornerRadius::same((theme.radius.md - 1.0).max(2.0) as u8),
-                bg,
-            );
+            let item_r = ((theme.radius.md - 1.0) * theme.radius_scale.clamp(0.0, 2.0))
+                .clamp(0.0, 12.0) as u8;
+            painter.rect_filled(rect, CornerRadius::same(item_r), bg);
         }
         let mut color = if self.danger {
             theme.palette.danger
         } else {
             theme.palette.text_primary
         };
-        if !self.enabled {
+        if !enabled {
             color = theme.palette.text_muted;
         }
-        let icon_color = if self.danger || !self.enabled || highlighted {
+        let icon_color = if self.danger || !enabled || highlighted {
             color
         } else {
             theme.palette.text_secondary
@@ -403,7 +405,15 @@ impl Widget for MenuItem {
         if has_slot {
             let icon_rect = Rect::from_min_size(pos2(x, rect.center().y - 7.5), Vec2::splat(15.0));
             match (self.checked, self.icon) {
-                (Some(true), _) => Icon::Check.paint(painter, icon_rect, theme.palette.accent),
+                (Some(true), _) => Icon::Check.paint(
+                    painter,
+                    icon_rect,
+                    if enabled {
+                        theme.palette.accent
+                    } else {
+                        theme.palette.text_muted
+                    },
+                ),
                 (None, Some(icon)) => icon.paint(painter, icon_rect, icon_color),
                 _ => {}
             }
@@ -531,5 +541,20 @@ mod tests {
         }
         assert!(!open, "click outside closes a popover");
         assert!(!shown);
+    }
+
+    #[test]
+    fn disabled_menu_item_reports_response_disabled() {
+        let ctx = egui::Context::default();
+        PrismTheme::prism_dark().apply(&ctx);
+        let mut enabled_flag = true;
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            enabled_flag = ui.add(MenuItem::new("Export").enabled(false)).enabled();
+        });
+        out.textures_delta.clear();
+        assert!(
+            !enabled_flag,
+            "disabled MenuItem must report response.enabled() == false so submenus stay closed"
+        );
     }
 }

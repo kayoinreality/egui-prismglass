@@ -84,7 +84,7 @@ cd crates/demo && trunk serve   # or: trunk build --release
 [dependencies]
 egui = "0.37.0"
 # `blur-wgpu` enables real GPU frosted glass on eframe's default wgpu backend:
-egui-prismglass = { version = "0.4.0", features = ["blur-wgpu"] }
+egui-prismglass = { version = "0.4.1", features = ["blur-wgpu"] }
 # Or `features = ["blur-glow"]` for eframe+glow, or no features for the pure-egui fallback.
 ```
 

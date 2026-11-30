@@ -51,10 +51,11 @@ impl Widget for GlassToggle<'_> {
             Some(g) => switch_w + 10.0 + g.size().x,
             None => switch_w,
         };
+        let enabled = ui.is_enabled();
         let (outer_rect, mut response) =
             ui.allocate_exact_size(vec2(total_w, switch_h.max(24.0)), Sense::click());
 
-        if response.hovered() {
+        if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
 
@@ -62,6 +63,14 @@ impl Widget for GlassToggle<'_> {
             *self.on = !*self.on;
             response.mark_changed();
         }
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::Switch,
+                enabled,
+                *self.on,
+                self.label.clone().unwrap_or_default(),
+            )
+        });
 
         let anim = ui.ctx().animate_bool_responsive(response.id, *self.on);
 
@@ -129,6 +138,7 @@ impl GlassToggle<'_> {
         use super::prism_paint::{fill, knob, track_color};
         use crate::typography::{FontWeight, prism_font};
 
+        let enabled = ui.is_enabled();
         let (switch_w, switch_h) = (36.0_f32, 20.0_f32);
         let font = prism_font(ui.ctx(), 13.0, FontWeight::Regular);
         let label_galley = self.label.as_ref().map(|text| {
@@ -140,7 +150,7 @@ impl GlassToggle<'_> {
             .map_or(switch_w, |g| switch_w + 10.0 + g.size().x);
         let (outer_rect, mut response) =
             ui.allocate_exact_size(vec2(total_w, 24.0), Sense::click());
-        if response.hovered() {
+        if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if response.clicked() {
@@ -150,7 +160,7 @@ impl GlassToggle<'_> {
         response.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::Role::Switch,
-                ui.is_enabled(),
+                enabled,
                 *self.on,
                 self.label.clone().unwrap_or_default(),
             )

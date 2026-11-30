@@ -158,7 +158,10 @@ impl GlassModal {
             .backdrop_color(scrim)
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
-                let tokens = floating_tokens(&theme, Some(theme.radius.lg.clamp(10.0, 16.0)));
+                let radius = (theme.radius.lg.clamp(10.0, 16.0)
+                    * theme.radius_scale.clamp(0.0, 2.0))
+                .min(24.0);
+                let tokens = floating_tokens(&theme, Some(radius));
                 glass_layer(ui, Margin::same(20), &tokens, |ui| {
                     ui.set_width(width - 40.0);
                     ui.spacing_mut().item_spacing.y = 6.0;
@@ -171,10 +174,14 @@ impl GlassModal {
             && modal_response.is_top_modal
             && !modal_response.any_popup_open
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let scrim_clicked = self.close_on_scrim
+            && modal_response.is_top_modal
+            && !modal_response.any_popup_open
+            && modal_response.backdrop_response.clicked();
         let closed = close_clicked
             || pressed_escape
             || modal_response.response.should_close()
-            || (self.close_on_scrim && modal_response.backdrop_response.clicked());
+            || scrim_clicked;
         if closed {
             *open = false;
         }
@@ -188,7 +195,7 @@ impl GlassModal {
     /// Paints the header; returns `true` if the close button was clicked.
     fn header(&self, ui: &mut Ui, theme: &PrismTheme) -> bool {
         let mut clicked = false;
-        if self.title.is_none() && self.description.is_none() {
+        if self.title.is_none() && self.description.is_none() && self.icon.is_none() {
             return false;
         }
         ui.horizontal_top(|ui| {
@@ -207,7 +214,11 @@ impl GlassModal {
                 );
                 ui.add_space(6.0);
             }
-            let close_w = if self.close_button { 28.0 } else { 0.0 };
+            let close_w = if self.close_button {
+                24.0 + ui.spacing().item_spacing.x
+            } else {
+                0.0
+            };
             ui.vertical(|ui| {
                 ui.set_width((ui.available_width() - close_w).max(40.0));
                 ui.spacing_mut().item_spacing.y = 4.0;
@@ -227,11 +238,16 @@ impl GlassModal {
                 }
             });
             if self.close_button {
+                let enabled = ui.is_enabled();
                 let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), Sense::click());
+                if enabled && response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 let response = response.on_hover_text("Close");
-                response
-                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Close"));
-                if response.hovered() || response.has_focus() {
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Close")
+                });
+                if enabled && (response.hovered() || response.has_focus()) {
                     ui.painter().rect_filled(rect, 6.0, theme.neutrals.selected);
                 }
                 Icon::Close.paint(

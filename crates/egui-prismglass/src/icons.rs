@@ -445,8 +445,11 @@ fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             painter.circle_stroke(p(0.0, 0.0), u * 0.62, st);
         }
         Icon::Eye | Icon::EyeOff => {
-            let mut pts = arc(p(0.0, 0.9), u * 1.25, -PI * 0.78, -PI * 0.22, 14);
-            pts.extend(arc(p(0.0, -0.9), u * 1.25, PI * 0.22, PI * 0.78, 14));
+            let a0 = (0.9_f32 / 1.25).asin();
+            let mut pts = arc(p(0.0, 0.9), u * 1.25, -PI + a0, -a0, 14);
+            let bottom = arc(p(0.0, -0.9), u * 1.25, a0, PI - a0, 14);
+            // Skip duplicate endpoints at the left/right eye corners so the closed loop has clean corners.
+            pts.extend(bottom.into_iter().skip(1).take(13));
             closed(pts);
             painter.circle_stroke(p(0.0, 0.0), u * 0.28, st);
             if icon == Icon::EyeOff {
@@ -641,12 +644,33 @@ fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
             }
         }
         Icon::Moon => {
-            let mut pts = arc(c, u * 0.85, PI * 0.30, PI * 1.70, 20);
-            let inner_c = p(0.42, -0.22);
-            let mut inner = arc(inner_c, u * 0.68, PI * 1.62, PI * 0.42, 16);
-            inner.reverse();
-            inner.reverse();
-            pts.extend(inner);
+            let r1 = 0.85_f32;
+            let r2 = 0.68_f32;
+            let ox = 0.42_f32;
+            let oy = -0.22_f32;
+            let d = ox.hypot(oy);
+            let a = (r1 * r1 - r2 * r2 + d * d) / (2.0 * d);
+            let base_angle = oy.atan2(ox);
+            let spread = (a / r1).clamp(-1.0, 1.0).acos();
+            let outer_start = base_angle + spread;
+            let outer_end = base_angle - spread + TAU;
+            let mut pts = arc(c, u * r1, outer_start, outer_end, 20);
+
+            let p_top = vec2(outer_end.cos(), outer_end.sin()) * r1;
+            let p_bot = vec2(outer_start.cos(), outer_start.sin()) * r1;
+            let mut phi_top = (p_top.y - oy).atan2(p_top.x - ox);
+            let mut phi_bot = (p_bot.y - oy).atan2(p_bot.x - ox);
+            if phi_top < 0.0 {
+                phi_top += TAU;
+            }
+            if phi_bot < 0.0 {
+                phi_bot += TAU;
+            }
+            if phi_top < phi_bot {
+                phi_top += TAU;
+            }
+            let inner = arc(p(ox, oy), u * r2, phi_top, phi_bot, 16);
+            pts.extend(inner.into_iter().skip(1).take(15));
             closed(pts);
         }
         Icon::Chat => {

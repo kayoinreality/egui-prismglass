@@ -73,6 +73,7 @@ impl Widget for GlassSegmented<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let theme = PrismTheme::from_ctx(ui.ctx());
         let ctx = ui.ctx().clone();
+        let enabled = ui.is_enabled();
         let label_font = prism_font(&ctx, 12.0, FontWeight::Medium);
         let count_font = prism_numeric_font(&ctx, 12.0, FontWeight::Regular);
 
@@ -103,18 +104,20 @@ impl Widget for GlassSegmented<'_> {
 
         let pad = 2.0;
         let gap = 2.0;
-        let n = galleys.len().max(1) as f32;
+        let count_len = galleys.len();
+        let n = count_len.max(1) as f32;
         let total_w = if self.fill_width {
-            ui.available_width()
+            ui.available_width().max(0.0)
         } else {
-            natural.iter().sum::<f32>() + gap * (n - 1.0) + pad * 2.0
+            (natural.iter().sum::<f32>() + gap * (n - 1.0) + pad * 2.0).max(0.0)
         };
         let (rect, mut response) =
             ui.allocate_exact_size(vec2(total_w, self.height), Sense::click());
 
         let inner = rect.shrink(pad);
         let widths: Vec<f32> = if self.fill_width {
-            vec![(inner.width() - gap * (n - 1.0)) / n; galleys.len()]
+            let seg_w = ((inner.width() - gap * (n - 1.0)) / n).max(0.0);
+            vec![seg_w; count_len]
         } else {
             natural
         };
@@ -123,24 +126,61 @@ impl Widget for GlassSegmented<'_> {
         for w in &widths {
             seg_rects.push(egui::Rect::from_min_size(
                 pos2(x, inner.min.y),
-                vec2(*w, inner.height()),
+                vec2(*w, inner.height().max(0.0)),
             ));
             x += w + gap;
         }
 
-        let hover_idx = response
-            .hover_pos()
+        let hover_idx = enabled
+            .then(|| response.hover_pos())
+            .flatten()
             .and_then(|p| seg_rects.iter().position(|r| r.contains(p)));
-        if hover_idx.is_some() {
+        if enabled && hover_idx.is_some() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if response.clicked()
-            && let Some(i) = hover_idx
-            && i != *self.selected
-        {
-            *self.selected = i;
-            response.mark_changed();
+
+        if enabled && count_len > 0 {
+            if response.clicked() {
+                let clicked_idx = response
+                    .interact_pointer_pos()
+                    .or_else(|| response.hover_pos())
+                    .and_then(|p| seg_rects.iter().position(|r| r.contains(p)))
+                    .or_else(|| Some((*self.selected + 1) % count_len));
+                if let Some(i) = clicked_idx
+                    && i != *self.selected
+                {
+                    *self.selected = i;
+                    response.mark_changed();
+                }
+            }
+
+            if response.has_focus() {
+                let next = ui.ctx().input_mut(|i| {
+                    if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
+                        Some((*self.selected + 1).min(count_len - 1))
+                    } else if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft) {
+                        Some(self.selected.saturating_sub(1))
+                    } else if i.consume_key(egui::Modifiers::NONE, egui::Key::Home) {
+                        Some(0)
+                    } else if i.consume_key(egui::Modifiers::NONE, egui::Key::End) {
+                        Some(count_len - 1)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(i) = next
+                    && i != *self.selected
+                {
+                    *self.selected = i;
+                    response.mark_changed();
+                }
+            }
         }
+
+        let active_label = self.labels.get(*self.selected).cloned().unwrap_or_default();
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::RadioGroup, enabled, active_label.clone())
+        });
 
         if ui.is_rect_visible(rect) {
             let painter = ui.painter();
@@ -150,7 +190,8 @@ impl Widget for GlassSegmented<'_> {
                 (_, true) => (theme.neutrals.raised, theme.neutrals.border),
                 (_, false) => (theme.neutrals.sunken, Color32::TRANSPARENT),
             };
-            let outer_r = (theme.radius.md + 1.0).min(rect.height() * 0.5);
+            let outer_r = ((theme.radius.md + 1.0) * theme.radius_scale.clamp(0.0, 2.0))
+                .min(rect.height() * 0.5);
             fill(painter, rect, outer_r, track, track_border);
 
             let seg_r = (outer_r - pad).max(0.0);
@@ -200,14 +241,15 @@ impl Widget for GlassSegmented<'_> {
                 let content_w = main.size().x + count.as_ref().map_or(0.0, |c| c.size().x + 4.0);
                 let mut x = seg.center().x - content_w * 0.5;
                 let main_w = main.size().x;
-                painter.galley(
+                let seg_painter = painter.with_clip_rect(*seg);
+                seg_painter.galley_with_override_text_color(
                     pos2(x, seg.center().y - main.size().y * 0.5),
                     main,
                     text_color,
                 );
                 x += main_w + 4.0;
                 if let Some(count) = count {
-                    painter.galley(
+                    seg_painter.galley_with_override_text_color(
                         pos2(x, seg.center().y - count.size().y * 0.5),
                         count,
                         theme.palette.text_muted,
@@ -261,5 +303,59 @@ mod tests {
         let mut selected = 0;
         let seg = GlassSegmented::new(&mut selected, &["A"]).counts(&[7]);
         assert_eq!(seg.counts, vec![Some(7)]);
+    }
+
+    #[test]
+    fn segmented_handles_narrow_fill_width_and_keyboard_navigation() {
+        let ctx = egui::Context::default();
+        PrismTheme::prism_dark().apply(&ctx);
+        let mut selected = 0usize;
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 200.0));
+
+        let run = |selected: &mut usize, events: Vec<egui::Event>| -> egui::Id {
+            let mut seg_id = egui::Id::NULL;
+            let input = egui::RawInput {
+                events,
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                // Ultra-narrow fill_width must not panic or produce inverted rects.
+                ui.allocate_ui(vec2(4.0, 40.0), |ui| {
+                    let mut dummy = 0;
+                    ui.add(GlassSegmented::new(&mut dummy, &["A", "B", "C"]).fill_width(true));
+                });
+                let resp = ui.add(GlassSegmented::new(selected, &["One", "Two", "Three"]));
+                seg_id = resp.id;
+            });
+            out.textures_delta.clear();
+            seg_id
+        };
+
+        let seg_id = run(&mut selected, vec![]);
+        ctx.memory_mut(|m| m.request_focus(seg_id));
+        run(
+            &mut selected,
+            vec![egui::Event::Key {
+                key: egui::Key::ArrowRight,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(selected, 1);
+
+        run(
+            &mut selected,
+            vec![egui::Event::Key {
+                key: egui::Key::End,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(selected, 2);
     }
 }

@@ -99,7 +99,7 @@ impl BackdropBlurProvider for GlowBlurProvider {
         _id: Id,
         request: &BackdropRequest,
     ) -> Option<Vec<Shape>> {
-        if !request.rect.is_positive() {
+        if !request.rect.is_positive() || request.presence <= 0.001 {
             return Some(Vec::new());
         }
 
@@ -109,15 +109,22 @@ impl BackdropBlurProvider for GlowBlurProvider {
 
         let mut shapes = Vec::with_capacity(8);
 
-        // 1. Paint dual-layer 3D elevation shadows underneath the frosted glass region.
-        if request.shadow != egui::Shadow::NONE {
-            shapes.push(Shape::from(
-                request.shadow.as_shape(request.rect, corner_radius),
+        // 1. Paint exterior-only elevation shadows strictly outside the glass silhouette.
+        //    Unlike `blur-wgpu` (which samples a separate backdrop pyramid), `blur-glow` grabs
+        //    live pixels directly from the draw framebuffer, so painting `Shadow::as_shape`
+        //    (which fills the interior) before the grab pass would darken and muddy the blur.
+        if request.shadow != egui::Shadow::NONE || request.contact_shadow != egui::Shadow::NONE {
+            shapes.push(Shape::rect_stroke(
+                request.rect,
+                corner_radius,
+                egui::Stroke::new(6.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 22)),
+                egui::StrokeKind::Outside,
             ));
-        }
-        if request.contact_shadow != egui::Shadow::NONE {
-            shapes.push(Shape::from(
-                request.contact_shadow.as_shape(request.rect, corner_radius),
+            shapes.push(Shape::rect_stroke(
+                request.rect,
+                corner_radius,
+                egui::Stroke::new(2.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 44)),
+                egui::StrokeKind::Outside,
             ));
         }
 
@@ -190,19 +197,57 @@ impl BackdropBlurProvider for GlowBlurProvider {
     }
 }
 
+/// Converts a single `ViewportInPixels` to a clamped bottom-left [`GlRegion`], properly
+/// trimming width/height when `left_px` or `from_bottom_px` extends past `0`.
+fn viewport_to_gl_region(v: &egui::epaint::ViewportInPixels, ppp: f32) -> Option<GlRegion> {
+    let x0 = v.left_px.max(0);
+    let y0 = v.from_bottom_px.max(0);
+    let x1 = v.left_px.saturating_add(v.width_px);
+    let y1 = v.from_bottom_px.saturating_add(v.height_px);
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    Some(GlRegion::from_bottom_px(
+        [x0 as u32, y0 as u32],
+        [(x1 - x0) as u32, (y1 - y0) as u32],
+        Scale::new(ppp),
+    ))
+}
+
 /// Converts `egui`'s callback geometry directly into a GL bottom-left [`GlRegion`] and full
 /// [`FramebufferSize`], intersecting `viewport ∩ clip_rect ∩ framebuffer`.
 fn callback_region(info: &PaintCallbackInfo) -> Option<(GlRegion, FramebufferSize)> {
-    let ppp = info.pixels_per_point;
-    let to_gl = |v: &egui::epaint::ViewportInPixels| {
-        GlRegion::from_bottom_px(
-            [v.left_px.max(0) as u32, v.from_bottom_px.max(0) as u32],
-            [v.width_px.max(0) as u32, v.height_px.max(0) as u32],
-            Scale::new(ppp),
-        )
-    };
-    let viewport = to_gl(&info.viewport_in_pixels());
-    let clip = to_gl(&info.clip_rect_in_pixels());
+    let ppp = info.pixels_per_point.max(0.01);
+    let viewport = viewport_to_gl_region(&info.viewport_in_pixels(), ppp)?;
+    let clip = viewport_to_gl_region(&info.clip_rect_in_pixels(), ppp)?;
     let region = viewport.intersect(&clip)?.clip_to(info.screen_size_px)?;
     Some((region, FramebufferSize(info.screen_size_px)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn negative_left_and_bottom_trim_region_size_instead_of_shifting() {
+        let vp = egui::epaint::ViewportInPixels {
+            left_px: -100,
+            top_px: 0,
+            from_bottom_px: -40,
+            width_px: 300,
+            height_px: 200,
+        };
+        let region = viewport_to_gl_region(&vp, 1.0).expect("partially visible region");
+        assert_eq!(region.origin_bl(), [0, 0]);
+        assert_eq!(region.size(), [200, 160]);
+
+        let offscreen = egui::epaint::ViewportInPixels {
+            left_px: -400,
+            top_px: 0,
+            from_bottom_px: 10,
+            width_px: 300,
+            height_px: 100,
+        };
+        assert!(viewport_to_gl_region(&offscreen, 1.0).is_none());
+    }
 }

@@ -1,8 +1,8 @@
 //! Text input widget ([`GlassTextField`]).
 
 use egui::{
-    Color32, CornerRadius, Frame, Id, Margin, Rect, Response, Shape, Stroke, StrokeKind, TextEdit,
-    Ui, Vec2, Widget, pos2, vec2,
+    Color32, CornerRadius, Frame, Margin, Rect, Response, Shape, Stroke, StrokeKind, TextEdit, Ui,
+    Vec2, Widget, pos2, vec2,
 };
 
 use super::prism_paint::with_alpha;
@@ -45,7 +45,7 @@ pub struct GlassTextField<'a> {
     enabled: bool,
     width: Option<f32>,
     rows: usize,
-    id_salt: Option<Id>,
+    id_salt: Option<egui::IdSalt>,
     char_limit: Option<usize>,
 }
 
@@ -136,7 +136,7 @@ impl<'a> GlassTextField<'a> {
     /// Gives the field a stable id salt (needed when several fields would get the same
     /// automatic id, e.g. when created in a loop with changing order).
     pub fn id_salt(mut self, salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
-        self.id_salt = Some(Id::NULL.with(("prism_text_field", salt)));
+        self.id_salt = Some(egui::IdSalt::new(salt));
         self
     }
 
@@ -190,6 +190,7 @@ impl Widget for GlassTextField<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let theme = PrismTheme::from_ctx(ui.ctx());
         let ctx = ui.ctx().clone();
+        let enabled = self.enabled && ui.is_enabled();
         let width = self.width.unwrap_or_else(|| ui.available_width()).max(40.0);
         let font = prism_font(&ctx, 13.0, FontWeight::Regular);
 
@@ -205,7 +206,7 @@ impl Widget for GlassTextField<'_> {
                 ui.label(
                     egui::RichText::new(label)
                         .font(prism_font(&ctx, 12.0, FontWeight::Medium))
-                        .color(if self.enabled {
+                        .color(if enabled {
                             theme.palette.text_secondary
                         } else {
                             theme.palette.text_muted
@@ -234,6 +235,7 @@ impl Widget for GlassTextField<'_> {
             } else {
                 TextEdit::singleline(self.text).align(egui::Align2::LEFT_CENTER)
             };
+            let inner_w = (width - f32::from(margin.left) - f32::from(margin.right)).max(1.0);
             edit = edit
                 // With an explicit frame `TextEdit` ignores `.margin()`, so pad via the frame.
                 .frame(Frame::NONE.inner_margin(margin))
@@ -241,22 +243,22 @@ impl Widget for GlassTextField<'_> {
                 .text_color(theme.palette.text_primary)
                 .hint_text(hint)
                 .password(self.password)
-                .desired_width(width - f32::from(margin.left) - f32::from(margin.right))
+                .desired_width(inner_w)
                 .min_size(vec2(width, if self.multiline { 0.0 } else { 32.0 }));
-            if let Some(id) = self.id_salt {
-                edit = edit.id(id);
+            if let Some(salt) = self.id_salt {
+                edit = edit.id(ui.make_persistent_id(("prism_text_field", salt)));
             }
             if let Some(limit) = self.char_limit {
                 edit = edit.char_limit(limit);
             }
 
-            let mut response = ui.add_enabled(self.enabled, edit);
+            let mut response = ui.add_enabled(enabled, edit);
             if let Some(label_id) = label_id {
                 response = response.labelled_by(label_id);
             }
 
             let rect = response.rect;
-            let state = if !self.enabled {
+            let state = if !enabled {
                 FieldState::Disabled
             } else if self.error.is_some() {
                 FieldState::Error
@@ -401,5 +403,37 @@ mod tests {
         assert_eq!(border, theme.palette.danger);
         let (_, border) = field_colors(&theme, FieldState::Focused);
         assert_eq!(border, theme.palette.accent);
+    }
+
+    #[test]
+    fn id_salt_respects_parent_push_id_and_min_width_with_icon_does_not_underflow() {
+        let ctx = egui::Context::default();
+        PrismTheme::prism_dark().apply(&ctx);
+        let mut a = String::new();
+        let mut b = String::new();
+        let mut ids = (egui::Id::NULL, egui::Id::NULL);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            ids.0 = ui
+                .push_id("row_0", |ui| {
+                    ui.add(
+                        GlassTextField::new(&mut a)
+                            .id_salt("name")
+                            .icon(Icon::Search)
+                            .width(40.0),
+                    )
+                    .id
+                })
+                .inner;
+            ids.1 = ui
+                .push_id("row_1", |ui| {
+                    ui.add(GlassTextField::new(&mut b).id_salt("name")).id
+                })
+                .inner;
+        });
+        out.textures_delta.clear();
+        assert_ne!(
+            ids.0, ids.1,
+            "same id_salt inside different push_id scopes must produce distinct widget ids"
+        );
     }
 }

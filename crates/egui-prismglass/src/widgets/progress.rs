@@ -25,7 +25,11 @@ impl GlassProgress {
     /// Creates a progress bar filled to `fraction` (`0.0..=1.0`).
     pub fn new(fraction: f32) -> Self {
         Self {
-            fraction: fraction.clamp(0.0, 1.0),
+            fraction: if fraction.is_finite() {
+                fraction.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
             height: 4.0,
             width: None,
             color: None,
@@ -55,13 +59,14 @@ impl GlassProgress {
 impl Widget for GlassProgress {
     fn ui(self, ui: &mut Ui) -> Response {
         let theme = PrismTheme::from_ctx(ui.ctx());
-        let width = self.width.unwrap_or_else(|| ui.available_width());
+        let enabled = ui.is_enabled();
+        let width = self.width.unwrap_or_else(|| ui.available_width()).max(0.0);
         let (rect, response) = ui.allocate_exact_size(vec2(width, self.height), Sense::hover());
         let fraction = self.fraction;
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
                 egui::Role::ProgressIndicator,
-                true,
+                enabled,
                 format!("{:.0}%", fraction * 100.0),
             )
         });
@@ -71,10 +76,9 @@ impl Widget for GlassProgress {
             painter.rect_filled(rect, cr, track_color(&theme));
             let fill_w = rect.width() * self.fraction;
             if fill_w > 0.5 {
-                let filled = egui::Rect::from_min_max(
-                    rect.min,
-                    pos2(rect.min.x + fill_w.max(self.height), rect.max.y),
-                );
+                let clamped_w = fill_w.max(self.height).min(rect.width());
+                let filled =
+                    egui::Rect::from_min_max(rect.min, pos2(rect.min.x + clamped_w, rect.max.y));
                 painter.rect_filled(filled, cr, self.color.unwrap_or(theme.palette.accent));
             }
         }

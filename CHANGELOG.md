@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-11-30
+
+### Added
+- **`blur_wgpu::WgpuBlurOptions` & `blur_wgpu::install_with_options`**: configure `msaa_samples` and `depth_stencil_format` for `blur-wgpu` screen pipelines (plus `WgpuBlurProvider::{with_options, set_msaa_samples, set_depth_stencil_format}`), preventing `wgpu` validation panics on MSAA or depth-buffered `eframe`/`egui-wgpu` hosts.
+- **`BackdropRequest::with_presence`**: forwards `ui.opacity()` into GPU glass rendering so fading modals, toasts, and `ui.set_opacity(...)` scopes fade smoothly.
+- **`GlassCard::id_salt` & `GlassToasts::id_salt`**: explicit stable ID scoping for interactive cards inside scroll views and multiple simultaneous toast queues.
+- **`GlassSurfaceTokens::is_solid_opaque`**: keeps `Layered` and `Minimal` cards fully opaque in hovered/pressed states.
+
+### Fixed
+- **WGSL & `blur-wgpu`**:
+  - Replaced `textureSample` with `textureSampleLevel(..., 0.0)` inside non-uniform control flow (`liquid_glass_composite.wgsl` and `backdrop_studio.wgsl`) for strict WebGPU (Dawn/Tint) compliance, and skipped pyramid sampling in translucent overlay mode.
+  - Added linear-space IGN dithering on `sRGB` targets to eliminate dark-gradient banding on desktop `Bgra8UnormSrgb` swapchains.
+  - Isolated `WgpuBlurEngine` pyramids, uniforms, and dynamic card buffers per `egui::ViewportId`, fixing multi-viewport `egui` applications.
+  - Supported fractional `pixels_per_point < 1.0` across WGSL shaders and both GPU backends (`blur-wgpu` and `blur-glow`).
+  - Scissored `BackdropPaintCallback::paint` strictly to `viewport ∩ clip_rect ∩ screen` so sub-rect backdrops never overwrite sidebars or panels.
+  - Accepted `frame_id` or `frame_id - 1` for backdrop detection so `SidePanel` glass surfaces stay grounded before `CentralPanel` paints.
+  - Hardened external backdrop handling: checked dimension overflow, `max_texture_dimension_2d` guard, unclamped `ext_rect_uv` for smooth off-screen cropping, and immediate GPU texture release on `clear_external_backdrop`.
+  - Raised translucent overlay `surface_alpha` cap (`0.56 -> 0.82`) for crisp legibility on overlapping modals/menus/toasts (`v04_overlays_prism_glass_dark` golden updated).
+- **`blur-glow`**:
+  - Switched pre-grab-pass drop shadows to exterior-only (`StrokeKind::Outside`) so dark shadows no longer bleed into the live framebuffer blur.
+  - Trimmed `width_px`/`height_px` when `left_px`/`from_bottom_px` are negative in `viewport_to_gl_region`, preventing shifted blur artifacts on scrolled cards.
+- **Widgets, Painter & Icons**:
+  - `GlassCard::interactive`: stopped stealing clicks from child widgets, stabilized card IDs across scrolling, and kept solid `Layered`/`Minimal` cards opaque when pressed.
+  - `GlassSegmented`: fixed inactive label color (`galley_with_override_text_color`), added per-segment clipping, `interact_pointer_pos()`, keyboard navigation (`←`/`→`/`Home`/`End`), `WidgetInfo`, narrow `fill_width` guards, and `radius_scale`.
+  - `GlassSidebar`: fixed `i8 + i8` margin overflow (`padding.sum()`), clipped item labels before badges, and respected `ui.is_enabled()`.
+  - `GlassToasts`: eliminated the infinite repaint spin on sticky/hovered toasts, disabled duplicate `egui::Area` fade-in, fixed close button width overflow, scoped `Area` IDs per queue, and guarded narrow progress tracks.
+  - `GlassTextField`: scoped `id_salt` under parent `push_id`, clamped `desired_width` when narrow with leading icon, and honored `ui.is_enabled()`.
+  - `GlassMenu` / `MenuItem` & `GlassButton`: ensured disabled widgets report `Response::enabled() == false` (blocking disabled submenus), fixed `Danger` text contrast under Graphite Dark and light custom tints, preserved `RichText`/`LayoutJob` formatting, and added default icon-name accessibility labels on icon-only buttons.
+  - `GlassModal`: prevented scrim clicks from dismissing when a child popup is open, fixed header close button width overflow, rendered icon-only headers, and applied `radius_scale`.
+  - `GlassListRow`, `GlassEmptyState`, `GlassSlider`, `GlassProgress`, `GlassCheckbox`, `GlassToggle`, `directional_bevel_ring_mesh`, `top_highlight`, and `Icon::{Eye, EyeOff, Moon}`: fixed narrow clip rect inversions, frame-1 empty-state repaint, `NaN` & degenerate slider/progress ranges, keyboard slider control, small-radius bevel ring vertex mismatch, and exact arc/crescent icon geometry.
+- **Typography, Themes & Animation**:
+  - Automatically synced `FontFamily::Proportional` fallback fonts (emoji, icon, and user CJK fonts) into all `prism-*` / `prism-num-*` families, refreshed Prism text styles when `install_fonts` runs after `set_prism_theme`, and detected external `Context::set_fonts` overwrites in `fonts_installed`.
+  - Synced `egui::Context` theme polarity via `ctx.set_theme` inside `PrismTheme::apply`.
+  - Preserved scale multipliers, spacing, and radius tokens in `PrismTheme::with_material`.
+  - Eliminated initial stationary-frame repaints in `animate_tween`, guarded `SpringState::step` and `Easing::apply` against `NaN`/`Inf`, and wrapped negative `animate_shimmer` rates into `[0.0, 1.0)`.
+- **Demo & Packaging**:
+  - Excluded `tests/snapshots/*` (~944 KiB) from the published crates.io tarball (`~627 KiB` compressed).
+  - Wired Prism Studio's Sort dropdown, Filter menu, Prioritize/Pause/Apply actions, dynamic render queue badge, persistent modal confirmation state, and responsive narrow-viewport layouts.
+
 ## [0.4.0] - 2026-11-28
 
 ### Added
