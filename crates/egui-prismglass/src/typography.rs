@@ -1,11 +1,17 @@
-//! Typography for `egui-prismglass`: the bundled [Inter] typeface in three weights plus
-//! tabular (fixed-width) figures for numbers that must line up.
+//! Typography for `egui-prismglass`: two bundled typefaces in several weights, with tabular
+//! (fixed-width) figures for numbers that must line up.
 //!
-//! `egui` has no notion of font weight, so this module registers the bundled Inter variable
-//! font several times — once per weight (via the `wght` variation axis) — under named
-//! [`FontFamily`]s. Widgets ask for a weight with [`prism_font`] and transparently fall back to
-//! the regular proportional font when the bundled fonts are not installed (or when the `inter`
-//! cargo feature is disabled), so nothing ever panics on a missing family.
+//! - **Inter** (feature `inter`, on by default) is the voice of the Prism presets.
+//! - **Geist** and **Geist Mono** (feature `geist`) belong to the Spectrum presets, where every
+//!   number is set in the monospaced cut.
+//!
+//! The active theme decides which one is used ([`crate::PrismTheme::typeface`]), so widgets and
+//! your own labels follow a theme switch without changing call sites.
+//!
+//! `egui` has no notion of font weight, so this module registers each weight under its own
+//! named [`FontFamily`]. Widgets ask for a weight with [`prism_font`] and transparently fall back
+//! to the other bundled typeface, or to the regular proportional font, when the requested one is
+//! not compiled in or not installed. Nothing ever panics on a missing family.
 //!
 //! ```no_run
 //! # fn setup(ctx: &egui::Context) {
@@ -15,20 +21,12 @@
 //! ```
 //!
 //! [Inter]: https://rsms.me/inter/
+//! [Geist]: https://vercel.com/font
 
 use egui::{Context, FontFamily, FontId, Id};
 
-#[cfg(feature = "inter")]
-use egui::epaint::text::VariationCoords;
-#[cfg(feature = "inter")]
-use egui::{FontData, FontInsert, FontPriority, FontTweak, InsertFontFamily};
-
 const FONTS_INSTALLED_ID: &str = "egui_prismglass_fonts_installed";
-
-#[cfg(feature = "inter")]
-const INTER_VARIABLE: &[u8] = include_bytes!("../fonts/InterVariable.ttf");
-#[cfg(feature = "inter")]
-const INTER_TABULAR_DIGITS: &[u8] = include_bytes!("../fonts/InterTabularDigits.ttf");
+const ACTIVE_TYPEFACE_ID: &str = "egui_prismglass_active_typeface";
 
 /// Font weight used by `PrismGlass` widgets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -55,128 +53,303 @@ impl FontWeight {
             Self::Semibold => 600,
         }
     }
+}
 
-    fn family_name(self) -> &'static str {
+/// The typeface a theme is set in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Typeface {
+    /// Inter, with tabular figures for numbers (feature `inter`).
+    #[default]
+    Inter,
+    /// Geist, with Geist Mono for numbers and code (feature `geist`).
+    Geist,
+}
+
+impl Typeface {
+    /// Human-readable label for UI pickers.
+    pub fn label(self) -> &'static str {
         match self {
-            Self::Regular => "prism-400",
-            Self::Medium => "prism-500",
-            Self::Semibold => "prism-600",
+            Self::Inter => "Inter",
+            Self::Geist => "Geist",
         }
     }
 
-    fn numeric_family_name(self) -> &'static str {
+    /// Whether this typeface was compiled in (cargo features `inter` / `geist`).
+    pub fn is_bundled(self) -> bool {
         match self {
-            Self::Regular => "prism-num-400",
-            Self::Medium => "prism-num-500",
-            Self::Semibold => "prism-num-600",
+            Self::Inter => cfg!(feature = "inter"),
+            Self::Geist => cfg!(feature = "geist"),
+        }
+    }
+
+    /// The closest typeface that is actually compiled in.
+    fn resolved(self) -> Self {
+        match self {
+            Self::Geist if !Self::Geist.is_bundled() => Self::Inter,
+            Self::Inter if !Self::Inter.is_bundled() => Self::Geist,
+            available => available,
+        }
+    }
+
+    fn text_family(self, weight: FontWeight) -> &'static str {
+        match (self, weight) {
+            (Self::Inter, FontWeight::Regular) => "prism-400",
+            (Self::Inter, FontWeight::Medium) => "prism-500",
+            (Self::Inter, FontWeight::Semibold) => "prism-600",
+            (Self::Geist, FontWeight::Regular) => "prism-geist-400",
+            (Self::Geist, FontWeight::Medium) => "prism-geist-500",
+            (Self::Geist, FontWeight::Semibold) => "prism-geist-600",
+        }
+    }
+
+    fn numeric_family(self, weight: FontWeight) -> &'static str {
+        match (self, weight) {
+            (Self::Inter, FontWeight::Regular) => "prism-num-400",
+            (Self::Inter, FontWeight::Medium) => "prism-num-500",
+            (Self::Inter, FontWeight::Semibold) => "prism-num-600",
+            (Self::Geist, FontWeight::Regular) => "prism-geist-mono-400",
+            (Self::Geist, FontWeight::Medium) => "prism-geist-mono-500",
+            (Self::Geist, FontWeight::Semibold) => "prism-geist-mono-600",
         }
     }
 }
 
-#[cfg(feature = "inter")]
-fn is_prism_font_key(name: &str) -> bool {
-    name.starts_with("prism-inter-")
-}
+/// Everything that only exists when at least one typeface is compiled in.
+#[cfg(any(feature = "inter", feature = "geist"))]
+mod bundled {
+    use egui::epaint::text::VariationCoords;
+    use egui::{
+        Context, FontData, FontDefinitions, FontFamily, FontInsert, FontPriority, FontTweak, Id,
+        InsertFontFamily,
+    };
 
-#[cfg(feature = "inter")]
-fn prism_families_present(defs: &egui::FontDefinitions) -> bool {
-    FontWeight::ALL.iter().all(|w| {
-        defs.families
-            .get(&FontFamily::Name(w.family_name().into()))
-            .is_some_and(|list| !list.is_empty())
-            && defs
-                .families
-                .get(&FontFamily::Name(w.numeric_family_name().into()))
-                .is_some_and(|list| !list.is_empty())
-    })
-}
+    use super::{FONTS_INSTALLED_ID, FontWeight, Typeface};
 
-#[cfg(feature = "inter")]
-fn prism_family_keys() -> [FontFamily; 6] {
-    [
-        FontFamily::Name(FontWeight::Regular.family_name().into()),
-        FontFamily::Name(FontWeight::Medium.family_name().into()),
-        FontFamily::Name(FontWeight::Semibold.family_name().into()),
-        FontFamily::Name(FontWeight::Regular.numeric_family_name().into()),
-        FontFamily::Name(FontWeight::Medium.numeric_family_name().into()),
-        FontFamily::Name(FontWeight::Semibold.numeric_family_name().into()),
-    ]
-}
-
-/// Ensures every `prism-*` and `prism-num-*` family inherits the non-Inter fallback fonts
-/// from [`FontFamily::Proportional`] (emoji, icon, and user-added CJK fonts), and detects
-/// if host code later overwrote fonts via [`Context::set_fonts`].
-#[cfg(feature = "inter")]
-struct PrismFontsPlugin;
-
-#[cfg(feature = "inter")]
-impl egui::Plugin for PrismFontsPlugin {
-    fn debug_name(&self) -> &'static str {
-        "egui_prismglass::PrismFontsPlugin"
+    /// One registered font: its key, data, `wght` axis value and the families it joins.
+    struct Face {
+        key: String,
+        data: &'static [u8],
+        wght: Option<f32>,
+        families: Vec<(FontFamily, FontPriority)>,
     }
 
-    fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx();
-        let was_flagged = ctx
-            .data(|d| d.get_temp::<bool>(Id::NULL.with(FONTS_INSTALLED_ID)))
-            .unwrap_or(false);
+    fn named(name: &'static str) -> FontFamily {
+        FontFamily::Name(name.into())
+    }
 
-        let (present, needs_sync) = ctx.fonts(|fonts| {
-            let defs = fonts.definitions();
-            if !prism_families_present(defs) {
-                return (false, false);
+    /// Our own fonts are never treated as "fallbacks" when syncing families.
+    pub(super) fn is_prism_font_key(name: &str) -> bool {
+        name.starts_with("prism-inter-") || name.starts_with("prism-geist-")
+    }
+
+    pub(super) fn typefaces() -> impl Iterator<Item = Typeface> {
+        [Typeface::Inter, Typeface::Geist]
+            .into_iter()
+            .filter(|t| t.is_bundled())
+    }
+
+    /// Every family registered by [`super::install_fonts`] with the enabled features.
+    pub(super) fn families() -> impl Iterator<Item = FontFamily> {
+        typefaces().flat_map(|t| {
+            FontWeight::ALL
+                .into_iter()
+                .flat_map(move |w| [named(t.text_family(w)), named(t.numeric_family(w))])
+        })
+    }
+
+    pub(super) fn families_present(defs: &FontDefinitions) -> bool {
+        families().all(|f| defs.families.get(&f).is_some_and(|list| !list.is_empty()))
+    }
+
+    #[cfg(feature = "geist")]
+    fn geist_faces(faces: &mut Vec<Face>) {
+        const TEXT: [&[u8]; 3] = [
+            include_bytes!("../fonts/Geist-Regular.ttf"),
+            include_bytes!("../fonts/Geist-Medium.ttf"),
+            include_bytes!("../fonts/Geist-SemiBold.ttf"),
+        ];
+        const MONO_REGULAR: &[u8] = include_bytes!("../fonts/GeistMono-Regular.ttf");
+        const MONO_MEDIUM: &[u8] = include_bytes!("../fonts/GeistMono-Medium.ttf");
+
+        for (weight, data) in FontWeight::ALL.into_iter().zip(TEXT) {
+            let mut families = vec![
+                (
+                    named(Typeface::Geist.text_family(weight)),
+                    FontPriority::Highest,
+                ),
+                // Symbols missing from the monospaced cut come from the text cut.
+                (
+                    named(Typeface::Geist.numeric_family(weight)),
+                    FontPriority::Lowest,
+                ),
+            ];
+            if weight == FontWeight::Regular && !Typeface::Inter.is_bundled() {
+                families.push((FontFamily::Proportional, FontPriority::Highest));
             }
-            let prop_fallbacks: Vec<&str> = defs
-                .families
-                .get(&FontFamily::Proportional)
-                .map(|list| {
-                    list.iter()
-                        .map(String::as_str)
-                        .filter(|name| !is_prism_font_key(name))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if prop_fallbacks.is_empty() {
-                return (true, false);
-            }
-            let missing_any = prism_family_keys().iter().any(|family| {
-                defs.families.get(family).is_some_and(|list| {
-                    prop_fallbacks
-                        .iter()
-                        .any(|fb| !list.iter().any(|existing| existing == fb))
-                })
+            faces.push(Face {
+                key: format!("prism-geist-{}", weight.value()),
+                data,
+                wght: None,
+                families,
             });
-            (true, missing_any)
+        }
+        faces.push(Face {
+            key: "prism-geist-mono-400".to_owned(),
+            data: MONO_REGULAR,
+            wght: None,
+            families: vec![(
+                named(Typeface::Geist.numeric_family(FontWeight::Regular)),
+                FontPriority::Highest,
+            )],
         });
-
-        if !present {
-            if was_flagged {
-                ctx.data_mut(|d| d.insert_temp(Id::NULL.with(FONTS_INSTALLED_ID), false));
-                crate::prism::refresh_prism_text_styles_if_active(ctx);
-            }
-            return;
-        }
-
-        if !was_flagged {
-            ctx.data_mut(|d| d.insert_temp(Id::NULL.with(FONTS_INSTALLED_ID), true));
-        }
-
-        if needs_sync {
-            let mut defs = ctx.fonts(|fonts| fonts.definitions().clone());
-            let prop_fallbacks: Vec<String> = defs
-                .families
-                .get(&FontFamily::Proportional)
-                .map(|list| {
-                    list.iter()
-                        .filter(|name| !is_prism_font_key(name))
-                        .cloned()
-                        .collect()
+        // The monospaced cut has no semibold; Medium already reads as emphasis next to Regular.
+        faces.push(Face {
+            key: "prism-geist-mono-500".to_owned(),
+            data: MONO_MEDIUM,
+            wght: None,
+            families: [FontWeight::Medium, FontWeight::Semibold]
+                .map(|w| {
+                    (
+                        named(Typeface::Geist.numeric_family(w)),
+                        FontPriority::Highest,
+                    )
                 })
-                .unwrap_or_default();
-            for family in prism_family_keys() {
+                .to_vec(),
+        });
+    }
+
+    #[cfg(feature = "inter")]
+    fn inter_faces(faces: &mut Vec<Face>) {
+        const VARIABLE: &[u8] = include_bytes!("../fonts/InterVariable.ttf");
+        const TABULAR_DIGITS: &[u8] = include_bytes!("../fonts/InterTabularDigits.ttf");
+
+        for weight in FontWeight::ALL {
+            let mut families = vec![
+                (
+                    named(Typeface::Inter.text_family(weight)),
+                    FontPriority::Highest,
+                ),
+                (
+                    named(Typeface::Inter.numeric_family(weight)),
+                    FontPriority::Lowest,
+                ),
+            ];
+            if weight == FontWeight::Regular {
+                families.push((FontFamily::Proportional, FontPriority::Highest));
+            }
+            if Typeface::Geist.is_bundled() {
+                // Inter covers far more scripts than Geist, so it backs it up.
+                families.push((
+                    named(Typeface::Geist.text_family(weight)),
+                    FontPriority::Lowest,
+                ));
+                families.push((
+                    named(Typeface::Geist.numeric_family(weight)),
+                    FontPriority::Lowest,
+                ));
+            }
+            let wght = Some(f32::from(weight.value()));
+            faces.push(Face {
+                key: format!("prism-inter-{}", weight.value()),
+                data: VARIABLE,
+                wght,
+                families,
+            });
+            faces.push(Face {
+                key: format!("prism-inter-tnum-{}", weight.value()),
+                data: TABULAR_DIGITS,
+                wght,
+                families: vec![(
+                    named(Typeface::Inter.numeric_family(weight)),
+                    FontPriority::Highest,
+                )],
+            });
+        }
+    }
+
+    pub(super) fn install(ctx: &Context) {
+        let mut faces = Vec::new();
+        #[cfg(feature = "geist")]
+        geist_faces(&mut faces);
+        #[cfg(feature = "inter")]
+        inter_faces(&mut faces);
+        for face in faces {
+            let tweak = FontTweak {
+                coords: face
+                    .wght
+                    .map(|w| VariationCoords::new([(b"wght", w)]))
+                    .unwrap_or_default(),
+                ..FontTweak::default()
+            };
+            ctx.add_font(FontInsert::new(
+                &face.key,
+                FontData::from_static(face.data).tweak(tweak),
+                face.families
+                    .into_iter()
+                    .map(|(family, priority)| InsertFontFamily { family, priority })
+                    .collect(),
+            ));
+        }
+        ctx.add_plugin(PrismFontsPlugin);
+    }
+
+    /// Fallback fonts (emoji, icons, user-added CJK) registered for plain proportional text.
+    fn proportional_fallbacks(defs: &FontDefinitions) -> Vec<String> {
+        defs.families
+            .get(&FontFamily::Proportional)
+            .map(|list| {
+                list.iter()
+                    .filter(|name| !is_prism_font_key(name))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Ensures every bundled family inherits the fallback fonts of [`FontFamily::Proportional`],
+    /// and detects when host code later overwrote the fonts via [`Context::set_fonts`].
+    struct PrismFontsPlugin;
+
+    impl egui::Plugin for PrismFontsPlugin {
+        fn debug_name(&self) -> &'static str {
+            "egui_prismglass::PrismFontsPlugin"
+        }
+
+        fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
+            let ctx = ui.ctx();
+            let flag = Id::NULL.with(FONTS_INSTALLED_ID);
+            let was_flagged = ctx.data(|d| d.get_temp::<bool>(flag)).unwrap_or(false);
+
+            let (present, needs_sync) = ctx.fonts(|fonts| {
+                let defs = fonts.definitions();
+                if !families_present(defs) {
+                    return (false, false);
+                }
+                let fallbacks = proportional_fallbacks(defs);
+                let missing = families().any(|family| {
+                    defs.families
+                        .get(&family)
+                        .is_some_and(|list| fallbacks.iter().any(|fb| !list.contains(fb)))
+                });
+                (true, missing)
+            });
+
+            if present != was_flagged {
+                ctx.data_mut(|d| d.insert_temp(flag, present));
+                if !present {
+                    crate::prism::refresh_prism_text_styles_if_active(ctx);
+                }
+            }
+            if !needs_sync {
+                return;
+            }
+            let mut defs = ctx.fonts(|fonts| fonts.definitions().clone());
+            let fallbacks = proportional_fallbacks(&defs);
+            for family in families() {
                 if let Some(list) = defs.families.get_mut(&family) {
-                    for fb in &prop_fallbacks {
-                        if !list.iter().any(|existing| existing == fb) {
+                    for fb in &fallbacks {
+                        if !list.contains(fb) {
                             list.push(fb.clone());
                         }
                     }
@@ -187,68 +360,32 @@ impl egui::Plugin for PrismFontsPlugin {
     }
 }
 
-/// Installs the bundled Inter typeface (three weights + tabular figures) into `ctx`.
+/// Installs the bundled typefaces (all weights plus tabular figures) into `ctx`.
 ///
-/// Inter becomes the primary proportional font, so plain `egui` labels pick it up too. Existing
-/// proportional fonts (including built-in emoji/icon fonts and any user-added CJK fonts) are
-/// automatically appended as fallbacks to every `prism-*` weight family. Calling this more than
-/// once is cheap and has no effect.
+/// Inter (or Geist, when only that one is compiled in) becomes the primary proportional font,
+/// so plain `egui` labels pick it up too. Existing proportional fonts (including built-in
+/// emoji/icon fonts and any user-added CJK fonts) are automatically appended as fallbacks to
+/// every weight. Calling this more than once is cheap and has no effect.
 ///
-/// Without the `inter` cargo feature this is a no-op and widgets keep using `egui`'s fonts.
+/// Without the `inter` and `geist` cargo features this is a no-op and widgets keep using
+/// `egui`'s fonts.
 pub fn install_fonts(ctx: &Context) {
-    #[cfg(feature = "inter")]
+    #[cfg(any(feature = "inter", feature = "geist"))]
     {
         if fonts_installed(ctx) {
             return;
         }
-        for weight in FontWeight::ALL {
-            let wght = f32::from(weight.value());
-            let tweak = || FontTweak {
-                coords: VariationCoords::new([(b"wght", wght)]),
-                ..FontTweak::default()
-            };
-
-            let mut families = vec![
-                InsertFontFamily {
-                    family: FontFamily::Name(weight.family_name().into()),
-                    priority: FontPriority::Highest,
-                },
-                InsertFontFamily {
-                    family: FontFamily::Name(weight.numeric_family_name().into()),
-                    priority: FontPriority::Lowest,
-                },
-            ];
-            if weight == FontWeight::Regular {
-                families.push(InsertFontFamily {
-                    family: FontFamily::Proportional,
-                    priority: FontPriority::Highest,
-                });
-            }
-            ctx.add_font(FontInsert::new(
-                &format!("prism-inter-{}", weight.value()),
-                FontData::from_static(INTER_VARIABLE).tweak(tweak()),
-                families,
-            ));
-            ctx.add_font(FontInsert::new(
-                &format!("prism-inter-tnum-{}", weight.value()),
-                FontData::from_static(INTER_TABULAR_DIGITS).tweak(tweak()),
-                vec![InsertFontFamily {
-                    family: FontFamily::Name(weight.numeric_family_name().into()),
-                    priority: FontPriority::Highest,
-                }],
-            ));
-        }
+        bundled::install(ctx);
         ctx.data_mut(|d| d.insert_temp(Id::NULL.with(FONTS_INSTALLED_ID), true));
-        ctx.add_plugin(PrismFontsPlugin);
         crate::prism::refresh_prism_text_styles_if_active(ctx);
     }
-    #[cfg(not(feature = "inter"))]
+    #[cfg(not(any(feature = "inter", feature = "geist")))]
     {
         let _ = ctx;
     }
 }
 
-/// Returns `true` when [`install_fonts`] has registered the bundled Inter weights in `ctx`
+/// Returns `true` when [`install_fonts`] has registered the bundled typefaces in `ctx`
 /// and they have not been removed by a subsequent [`Context::set_fonts`] call.
 pub fn fonts_installed(ctx: &Context) -> bool {
     let flagged = ctx
@@ -257,9 +394,9 @@ pub fn fonts_installed(ctx: &Context) -> bool {
     if !flagged {
         return false;
     }
-    #[cfg(feature = "inter")]
+    #[cfg(any(feature = "inter", feature = "geist"))]
     if ctx.cumulative_pass_nr() > 0 {
-        let present = ctx.fonts(|fonts| prism_families_present(fonts.definitions()));
+        let present = ctx.fonts(|fonts| bundled::families_present(fonts.definitions()));
         if !present {
             ctx.data_mut(|d| d.insert_temp(Id::NULL.with(FONTS_INSTALLED_ID), false));
             return false;
@@ -268,29 +405,54 @@ pub fn fonts_installed(ctx: &Context) -> bool {
     true
 }
 
-/// Returns a [`FontId`] for Inter at `size` and `weight`, or the default proportional font
-/// when the bundled fonts are not installed.
+/// Remembers which typeface the active theme uses (set by [`crate::PrismTheme::apply`]).
+pub(crate) fn set_active_typeface(ctx: &Context, typeface: Typeface) {
+    ctx.data_mut(|d| d.insert_temp(Id::NULL.with(ACTIVE_TYPEFACE_ID), typeface));
+}
+
+fn active_typeface(ctx: &Context) -> Typeface {
+    ctx.data(|d| d.get_temp::<Typeface>(Id::NULL.with(ACTIVE_TYPEFACE_ID)))
+        .unwrap_or_default()
+        .resolved()
+}
+
+/// Returns a [`FontId`] for the active theme's typeface at `size` and `weight`, or the default
+/// proportional font when the bundled fonts are not installed.
 pub fn prism_font(ctx: &Context, size: f32, weight: FontWeight) -> FontId {
     if fonts_installed(ctx) {
-        FontId::new(size, FontFamily::Name(weight.family_name().into()))
+        let family = active_typeface(ctx).text_family(weight);
+        FontId::new(size, FontFamily::Name(family.into()))
     } else {
         FontId::proportional(size)
     }
 }
 
-/// Like [`prism_font`], but with tabular (equal-width) digits so numbers line up in columns,
-/// counters and live readouts. Non-digit characters use regular Inter.
+/// Like [`prism_font`], but with equal-width digits so numbers line up in columns, counters and
+/// live readouts: Inter with tabular figures, or Geist Mono.
 pub fn prism_numeric_font(ctx: &Context, size: f32, weight: FontWeight) -> FontId {
     if fonts_installed(ctx) {
-        FontId::new(size, FontFamily::Name(weight.numeric_family_name().into()))
+        let family = active_typeface(ctx).numeric_family(weight);
+        FontId::new(size, FontFamily::Name(family.into()))
     } else {
         FontId::proportional(size)
+    }
+}
+
+/// A fully monospaced font for code, paths and identifiers: Geist Mono when the active theme is
+/// set in Geist, and egui's monospace font otherwise.
+pub fn prism_mono_font(ctx: &Context, size: f32, weight: FontWeight) -> FontId {
+    if fonts_installed(ctx) && active_typeface(ctx) == Typeface::Geist {
+        prism_numeric_font(ctx, size, weight)
+    } else {
+        FontId::monospace(size)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature = "inter")]
+    use egui::{FontData, FontInsert, FontPriority, InsertFontFamily};
 
     #[test]
     fn prism_font_falls_back_until_installed() {
@@ -335,6 +497,48 @@ mod tests {
         output.textures_delta.clear();
     }
 
+    #[cfg(feature = "geist")]
+    #[test]
+    fn geist_follows_the_active_theme() {
+        let ctx = Context::default();
+        install_fonts(&ctx);
+        crate::PrismTheme::spectrum_dark().apply(&ctx);
+        assert_eq!(
+            prism_font(&ctx, 13.0, FontWeight::Semibold).family,
+            FontFamily::Name("prism-geist-600".into())
+        );
+        assert_eq!(
+            prism_numeric_font(&ctx, 12.0, FontWeight::Regular),
+            prism_mono_font(&ctx, 12.0, FontWeight::Regular)
+        );
+        assert_eq!(
+            ctx.style_of(egui::Theme::Dark).text_styles[&egui::TextStyle::Monospace].family,
+            FontFamily::Name("prism-geist-mono-400".into())
+        );
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            // Every digit of the numeric cut has the same advance.
+            let width = |s: &str| {
+                ui.painter()
+                    .layout_no_wrap(
+                        s.to_owned(),
+                        prism_numeric_font(ui.ctx(), 12.0, FontWeight::Medium),
+                        egui::Color32::WHITE,
+                    )
+                    .size()
+                    .x
+            };
+            assert!((width("1111") - width("0000")).abs() < 0.01);
+        })
+        .drop_without_applying_deltas();
+
+        crate::PrismTheme::prism_dark().apply(&ctx);
+        #[cfg(feature = "inter")]
+        assert_eq!(
+            prism_font(&ctx, 13.0, FontWeight::Regular).family,
+            FontFamily::Name("prism-400".into())
+        );
+    }
+
     #[cfg(feature = "inter")]
     #[test]
     fn prism_families_inherit_proportional_fallbacks_and_detect_set_fonts_overwrite() {
@@ -343,7 +547,7 @@ mod tests {
         // into `FontFamily::Proportional`.
         ctx.add_font(FontInsert::new(
             "app-fallback",
-            FontData::from_static(INTER_VARIABLE),
+            FontData::from_static(include_bytes!("../fonts/InterVariable.ttf")),
             vec![InsertFontFamily {
                 family: FontFamily::Proportional,
                 priority: FontPriority::Lowest,
@@ -362,7 +566,7 @@ mod tests {
             let defs = ui.ctx().fonts(|f| f.definitions().clone());
             let prop_fallbacks: Vec<&String> = defs.families[&FontFamily::Proportional]
                 .iter()
-                .filter(|name| !is_prism_font_key(name))
+                .filter(|name| !bundled::is_prism_font_key(name))
                 .collect();
             assert!(
                 prop_fallbacks
@@ -370,7 +574,7 @@ mod tests {
                     .any(|name| name.as_str() == "app-fallback"),
                 "custom proportional fallback should exist: {prop_fallbacks:?}"
             );
-            for family in prism_family_keys() {
+            for family in bundled::families() {
                 let list = &defs.families[&family];
                 for fb in &prop_fallbacks {
                     assert!(

@@ -17,6 +17,9 @@ default = ["inter"]
 ## Bundles the Inter typeface (SIL OFL 1.1, ~0.9 MB) used by the Prism presets. Install it with
 ## `egui_prismglass::install_fonts(ctx)`; without this feature widgets fall back to egui's fonts.
 inter = []
+## Bundles the Geist and Geist Mono typefaces (SIL OFL 1.1, ~0.4 MB) used by the Spectrum presets.
+## Also installed by `install_fonts(ctx)`; without it the Spectrum presets are set in Inter.
+geist = []
 ## Enables `serde::Serialize` and `serde::Deserialize` on design tokens and themes.
 serde = ["dep:serde", "egui/serde"]
 ## Enables real GPU Dual-Kawase backdrop blur + Apple Liquid Glass WGSL optics on `wgpu 30` (`eframe+wgpu` & own-loop `egui-wgpu`).

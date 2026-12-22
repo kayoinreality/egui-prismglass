@@ -4,8 +4,56 @@
 //! and pulse/shimmer helpers stored cleanly in [`egui::Context`] temporary memory.
 //! Animations automatically request repaints only while active and settle to zero
 //! CPU usage at rest.
+//!
+//! Every helper honors [`crate::MotionTokens::reduced`]: with reduced motion on, transitions land
+//! on their target immediately and looping effects stand still without requesting repaints.
 
 use egui::{Context, Id};
+
+use crate::tokens::MotionTokens;
+
+const MOTION_ID: &str = "egui_prismglass_motion";
+
+/// The active theme's motion tokens (defaults before a theme is applied).
+pub fn motion(ctx: &Context) -> MotionTokens {
+    ctx.data(|d| d.get_temp::<MotionTokens>(Id::NULL.with(MOTION_ID)))
+        .unwrap_or_default()
+}
+
+/// Whether the active theme asks for reduced motion. Check it before running your own looping or
+/// decorative animations.
+pub fn reduced_motion(ctx: &Context) -> bool {
+    motion(ctx).reduced
+}
+
+/// Publishes the theme's motion tokens (called by [`crate::PrismTheme::apply`]).
+pub(crate) fn set_motion(ctx: &Context, motion: MotionTokens) {
+    ctx.data_mut(|d| d.insert_temp(Id::NULL.with(MOTION_ID), motion));
+}
+
+/// Eased `0.0..=1.0` progress of something that opens and closes (menus, dialogs, disclosure
+/// groups), using the theme's durations: opening takes `motion.base`, closing `motion.fast`.
+///
+/// Call it every frame, also while closed, so the closing half can play.
+pub fn animate_presence(ctx: &Context, id: Id, open: bool) -> f32 {
+    let motion = motion(ctx);
+    if motion.reduced {
+        return if open { 1.0 } else { 0.0 };
+    }
+    let secs = if open { motion.base } else { motion.fast };
+    Easing::EaseOutCubic.apply(ctx.animate_bool_with_time(id.with("prism_presence"), open, secs))
+}
+
+/// Phase in `0.0..1.0` of a loop that repeats every `period_secs`, repainting at 30 fps while it
+/// runs. Returns a constant `0.0` under reduced motion.
+pub fn animate_loop(ctx: &Context, period_secs: f32) -> f32 {
+    if reduced_motion(ctx) || !period_secs.is_finite() || period_secs <= 0.0 {
+        return 0.0;
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(33));
+    let time = ctx.input(|i| i.time);
+    ((time / f64::from(period_secs)).rem_euclid(1.0) as f32).min(0.999_999)
+}
 
 /// Standard easing curves for duration-based transitions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -205,6 +253,11 @@ struct TweenState {
 ///
 /// Automatically schedules repaints while settling and stops requesting repaints once at rest.
 pub fn animate_spring(ctx: &Context, id: Id, target: f32, config: SpringConfig) -> f32 {
+    if reduced_motion(ctx) && target.is_finite() {
+        // Keep the stored state in step, so turning motion back on does not replay the past.
+        ctx.data_mut(|d| d.insert_temp(id.with("prism_spring"), SpringState::new(target)));
+        return target;
+    }
     let dt = ctx.input(|i| i.stable_dt);
     let key = id.with("prism_spring");
 
@@ -237,6 +290,8 @@ pub fn animate_tween(
     });
     let key = id.with("prism_tween");
 
+    let duration = if reduced_motion(ctx) { 0.0 } else { duration };
+
     if !target.is_finite() {
         return ctx
             .data(|d| d.get_temp::<TweenState>(key))
@@ -266,7 +321,11 @@ pub fn animate_tween(
     }
 
     let elapsed = (now - state.start_time).max(0.0);
-    let raw_t = (elapsed / duration).clamp(0.0, 1.0) as f32;
+    let raw_t = if duration > 0.0 {
+        (elapsed / duration).clamp(0.0, 1.0) as f32
+    } else {
+        1.0
+    };
     let eased = easing.apply(raw_t);
     state.current_value = state.start_value + (state.target_value - state.start_value) * eased;
 
@@ -292,6 +351,9 @@ pub fn animate_hover(ctx: &Context, id: Id, hovered: bool) -> f32 {
 
 /// Computes a smooth continuous breathing pulse in `0.0..=1.0` (useful for live status indicators).
 pub fn animate_pulse(ctx: &Context, cycles_per_sec: f32) -> f32 {
+    if reduced_motion(ctx) {
+        return 1.0;
+    }
     let t = ctx.input(|i| i.time) as f32;
     ctx.request_repaint();
     let phase = t * cycles_per_sec * std::f32::consts::TAU;
@@ -304,6 +366,9 @@ pub fn animate_pulse(ctx: &Context, cycles_per_sec: f32) -> f32 {
 
 /// Computes a smooth repeating `0.0..=1.0` sweep phase (useful for skeleton shimmer effects).
 pub fn animate_shimmer(ctx: &Context, cycles_per_sec: f32) -> f32 {
+    if reduced_motion(ctx) {
+        return 0.0;
+    }
     let t = ctx.input(|i| i.time) as f32;
     ctx.request_repaint();
     let phase = (t * cycles_per_sec).rem_euclid(1.0);
@@ -422,6 +487,45 @@ mod tests {
             std::time::Duration::MAX,
             "stationary first-frame tween should not schedule repaints, got {delay:?}"
         );
+    }
+
+    #[test]
+    fn reduced_motion_jumps_to_targets_and_stays_idle() {
+        let ctx = Context::default();
+        crate::PrismTheme::prism_dark()
+            .with_reduced_motion(true)
+            .apply(&ctx);
+        assert!(reduced_motion(&ctx));
+        let id = Id::NULL.with("rm");
+        for (t, target) in [(0.0, 0.0_f32), (0.1, 0.0), (1.0, 1.0)] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(t),
+                    ..Default::default()
+                },
+                |ui| {
+                    let ctx = ui.ctx();
+                    let spring = animate_spring(ctx, id, target, SpringConfig::gentle());
+                    let tween = animate_tween(ctx, id, target, 0.5, Easing::Linear);
+                    let presence = animate_presence(ctx, id, target > 0.5);
+                    assert!((spring - target).abs() < 1e-6);
+                    assert!((tween - target).abs() < 1e-6);
+                    assert!((presence - target).abs() < 1e-6);
+                    assert!((animate_pulse(ctx, 1.0) - 1.0).abs() < 1e-6);
+                    assert!(animate_loop(ctx, 4.0).abs() < 1e-6);
+                },
+            );
+            let delay = out.viewport_output.values().next().unwrap().repaint_delay;
+            out.drop_without_applying_deltas();
+            if t > 0.5 {
+                assert_eq!(delay, std::time::Duration::MAX, "nothing should repaint");
+            }
+        }
+
+        // egui's own animations follow the switch, in both directions.
+        assert!(ctx.global_style().animation_time.abs() < 1e-6);
+        crate::PrismTheme::prism_dark().apply(&ctx);
+        assert!(ctx.global_style().animation_time > 0.0);
     }
 
     #[test]

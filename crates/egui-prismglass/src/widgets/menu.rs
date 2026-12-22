@@ -358,7 +358,10 @@ impl Widget for MenuItem {
         let slot = if has_slot { 24.0 } else { 0.0 };
         let right = shortcut_galley.as_ref().map_or(0.0, |g| g.size().x + 24.0)
             + if self.arrow { 18.0 } else { 0.0 };
-        let desired = vec2(pad * 2.0 + slot + label_galley.size().x + right, 28.0);
+        let desired = vec2(
+            pad * 2.0 + slot + label_galley.size().x + right,
+            theme.density.height(28.0),
+        );
         let response = if enabled {
             ui.allocate_response(desired, Sense::click())
         } else {

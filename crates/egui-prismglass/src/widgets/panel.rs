@@ -2,8 +2,9 @@
 
 use egui::{Color32, Frame, InnerResponse, Margin, Shape, Ui};
 
+use crate::painter::paint_dock_edge;
 use crate::theme::PrismTheme;
-use crate::tokens::GlassElevation;
+use crate::tokens::{DockSide, GlassElevation};
 
 /// A floating or docked glassmorphic panel suitable for headers, toolbars,
 /// inspectors, or grouped workspace sections.
@@ -19,6 +20,7 @@ pub struct GlassPanel {
     fill_width: bool,
     min_height: Option<f32>,
     translucent_overlay: bool,
+    docked: Option<DockSide>,
 }
 
 impl Default for GlassPanel {
@@ -38,6 +40,7 @@ impl GlassPanel {
             fill_width: true,
             min_height: None,
             translucent_overlay: false,
+            docked: None,
         }
     }
 
@@ -77,6 +80,13 @@ impl GlassPanel {
         self
     }
 
+    /// Attaches the surface to a window edge: square corners, no shadow, and a single hairline
+    /// on the inner side, instead of a floating card with a full border.
+    pub fn docked(mut self, side: DockSide) -> Self {
+        self.docked = Some(side);
+        self
+    }
+
     /// Renders this panel as a real GPU alpha-blended translucent overlay over live `egui` content.
     pub fn translucent_overlay(mut self, enabled: bool) -> Self {
         self.translucent_overlay = enabled;
@@ -95,6 +105,9 @@ impl GlassPanel {
         }
         if let Some(tint) = self.tint_override {
             tokens = tokens.with_tint(tint);
+        }
+        if self.docked.is_some() {
+            tokens = tokens.docked();
         }
 
         let padding = self
@@ -130,6 +143,9 @@ impl GlassPanel {
             self.translucent_overlay,
         );
         ui.painter().set(bg_idx, Shape::Vec(shapes));
+        if let Some(side) = self.docked {
+            paint_dock_edge(ui.painter(), rect, side, theme.neutrals.border);
+        }
 
         prepared
     }

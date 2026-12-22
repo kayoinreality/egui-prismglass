@@ -166,6 +166,7 @@ pub(crate) fn field_colors(theme: &PrismTheme, state: FieldState) -> (Color32, C
         (SurfaceStyle::Frosted | SurfaceStyle::Glass, false) => {
             Color32::from_rgba_unmultiplied(255, 255, 255, 150)
         }
+        (SurfaceStyle::Spectrum, _) => theme.neutrals.raised,
         (_, true) => theme.neutrals.sunken,
         (_, false) => theme.neutrals.surface,
     };
@@ -217,7 +218,12 @@ impl Widget for GlassTextField<'_> {
 
             let pad_x = 10.0;
             let icon_space = if self.icon.is_some() { 22.0 } else { 0.0 };
-            let pad_y = if self.multiline { 8.0 } else { 7.0 };
+            let pad_y = if self.multiline {
+                8.0
+            } else {
+                // 7 pt around 18 pt of text gives the comfortable 32 pt field.
+                ((theme.density.height(32.0) - 18.0) * 0.5).max(4.0)
+            };
             let margin = Margin {
                 left: (pad_x + icon_space) as i8,
                 right: pad_x as i8,
@@ -244,7 +250,14 @@ impl Widget for GlassTextField<'_> {
                 .hint_text(hint)
                 .password(self.password)
                 .desired_width(inner_w)
-                .min_size(vec2(width, if self.multiline { 0.0 } else { 32.0 }));
+                .min_size(vec2(
+                    width,
+                    if self.multiline {
+                        0.0
+                    } else {
+                        theme.density.height(32.0)
+                    },
+                ));
             if let Some(salt) = self.id_salt {
                 edit = edit.id(ui.make_persistent_id(("prism_text_field", salt)));
             }
@@ -337,7 +350,7 @@ mod tests {
 
     #[test]
     fn text_fields_render_in_every_preset_and_state() {
-        for preset in PrismPreset::PRISM.into_iter().chain(PrismPreset::CLASSIC) {
+        for preset in PrismPreset::ALL {
             let ctx = egui::Context::default();
             preset.into_theme().apply(&ctx);
             let mut a = String::new();

@@ -206,6 +206,100 @@ impl AccentPalette {
     }
 }
 
+/// How the perimeter of a glass surface is lit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum EdgeStyle {
+    /// A machined 3D rim: key light on the top left, bounce light on the bottom right, soft inner
+    /// halo. The look of the classic Liquid Glass presets.
+    #[default]
+    Beveled,
+    /// An even 1px border plus a single 1px highlight along the top edge. The look of the Prism
+    /// and Spectrum presets; stays clean at square corners.
+    Hairline,
+}
+
+/// The window edge a docked region is attached to (see [`crate::GlassSidebar::docked`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum DockSide {
+    /// Attached to the left edge; the divider is drawn on the right.
+    Left,
+    /// Attached to the right edge; the divider is drawn on the left.
+    Right,
+    /// Attached to the top edge; the divider is drawn at the bottom.
+    Top,
+    /// Attached to the bottom edge; the divider is drawn at the top.
+    Bottom,
+}
+
+/// How tightly controls and rows are packed.
+///
+/// Every Prism control derives its height from this one setting, so a whole app can switch
+/// between a dense pro tool and a touch-friendly layout without touching call sites.
+/// Explicit sizes (`GlassButton::min_size`, `GlassListRow::height`, …) are never scaled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum Density {
+    /// 28 pt controls: DAWs, editors, monitoring walls.
+    Compact,
+    /// 32 pt controls: the default for desktop apps.
+    #[default]
+    Comfortable,
+    /// 40 pt controls, 46 pt rows: touch screens and kiosks.
+    Spacious,
+}
+
+impl Density {
+    /// All densities, from the tightest to the roomiest.
+    pub const ALL: [Self; 3] = [Self::Compact, Self::Comfortable, Self::Spacious];
+
+    /// Human-readable label for UI pickers.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Compact => "Compact",
+            Self::Comfortable => "Comfortable",
+            Self::Spacious => "Spacious",
+        }
+    }
+
+    /// Scales a comfortable control height (for example `32.0`) to this density, rounded to an
+    /// even number of points so centered text stays on the pixel grid.
+    pub fn height(self, comfortable: f32) -> f32 {
+        let factor = match self {
+            Self::Compact => 0.875,
+            Self::Comfortable => return comfortable,
+            Self::Spacious => 1.25,
+        };
+        ((comfortable * factor) * 0.5).round() * 2.0
+    }
+}
+
+/// Durations shared by every animated component, plus the reduced-motion switch.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct MotionTokens {
+    /// Hover, press and dismissal, in seconds (`0.10`).
+    pub fast: f32,
+    /// Opening menus, dialogs and palettes; moving a selection (`0.16`).
+    pub base: f32,
+    /// Larger reveals such as disclosure groups (`0.24`).
+    pub slow: f32,
+    /// Turns every animation off: transitions jump to their end state, and pulses, shimmers and
+    /// the spectrum stand still. Wire it to your accessibility settings.
+    pub reduced: bool,
+}
+
+impl Default for MotionTokens {
+    fn default() -> Self {
+        Self {
+            fast: 0.10,
+            base: 0.16,
+            slow: 0.24,
+            reduced: false,
+        }
+    }
+}
+
 /// Consistent spacing scale in logical points.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -349,6 +443,32 @@ impl PrismNeutrals {
         muted: Color32::from_rgb(196, 196, 204),
     };
 
+    /// Neutral ramp of [`crate::PrismTheme::spectrum_dark`]: four ink steps above pure black.
+    pub const SPECTRUM_DARK: Self = Self {
+        surface: Color32::from_rgb(0x0A, 0x0A, 0x0B),
+        raised: Color32::from_rgb(0x12, 0x12, 0x14),
+        sunken: Color32::from_rgb(0x26, 0x26, 0x2A),
+        control_on: Color32::from_rgb(0x26, 0x26, 0x2A),
+        border: Color32::from_rgba_premultiplied(19, 19, 19, 19),
+        border_strong: Color32::from_rgba_premultiplied(33, 33, 33, 33),
+        hover: Color32::from_rgba_premultiplied(18, 18, 20, 255),
+        selected: Color32::from_rgba_premultiplied(26, 26, 29, 255),
+        muted: Color32::from_rgb(0x55, 0x55, 0x5B),
+    };
+
+    /// Neutral ramp of [`crate::PrismTheme::spectrum_light`]: four ink steps below white.
+    pub const SPECTRUM_LIGHT: Self = Self {
+        surface: Color32::from_rgb(0xF7, 0xF7, 0xF9),
+        raised: Color32::from_rgb(0xF0, 0xF0, 0xF2),
+        sunken: Color32::from_rgb(0xD4, 0xD4, 0xD9),
+        control_on: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        border: Color32::from_rgba_premultiplied(0, 0, 0, 20),
+        border_strong: Color32::from_rgba_premultiplied(0, 0, 0, 36),
+        hover: Color32::from_rgba_premultiplied(0, 0, 0, 10),
+        selected: Color32::from_rgba_premultiplied(0, 0, 0, 20),
+        muted: Color32::from_rgb(0xB0, 0xB0, 0xB6),
+    };
+
     /// Derives neutrals for a classic preset from its canvas and text colors.
     pub fn derived(is_dark: bool, palette: &PrismPalette) -> Self {
         let base = if is_dark { Self::DARK } else { Self::LIGHT };
@@ -403,9 +523,34 @@ pub struct GlassSurfaceTokens {
     pub grain_intensity: f32,
     /// Multiplier (`0.15..=1.0`) applied to tint alpha when real GPU backdrop blur is active.
     pub blur_tint_alpha: f32,
+    /// How the perimeter is lit: a 3D rim ([`EdgeStyle::Beveled`]) or a flat, even hairline
+    /// ([`EdgeStyle::Hairline`]).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub edge: EdgeStyle,
 }
 
 impl GlassSurfaceTokens {
+    /// Returns a copy for a region docked to a window edge: square, with no border, highlight or
+    /// shadow of its own. Separate it from its neighbour with one hairline
+    /// ([`crate::paint_dock_edge`]) instead of framing it on four sides.
+    pub fn docked(mut self) -> Self {
+        self.corner_radius = 0.0;
+        self.border = Color32::TRANSPARENT;
+        self.specular_top = Color32::TRANSPARENT;
+        self.specular_accent = Color32::TRANSPARENT;
+        self.inner_glow = Color32::TRANSPARENT;
+        self.shadow = Shadow::NONE;
+        self.contact_shadow = Shadow::NONE;
+        self.edge = EdgeStyle::Hairline;
+        self
+    }
+
+    /// Returns a copy with an overridden perimeter [`EdgeStyle`].
+    pub fn with_edge(mut self, edge: EdgeStyle) -> Self {
+        self.edge = edge;
+        self
+    }
+
     /// Returns a copy with an overridden corner radius.
     pub fn with_corner_radius(mut self, radius: f32) -> Self {
         self.corner_radius = radius.max(0.0);
@@ -537,6 +682,49 @@ impl GlassSurfaceTokens {
         self.border = scale_alpha(self.border, 1.5);
         self.specular_top = scale_alpha(self.specular_top, 0.85);
         self
+    }
+}
+
+/// WCAG 2 contrast ratio between two opaque colors, from `1.0` (identical) to `21.0` (black on
+/// white). Body text needs `4.5`, large text and control outlines need `3.0`.
+///
+/// ```
+/// use egui::Color32;
+/// use egui_prismglass::{PrismTheme, contrast_ratio};
+///
+/// assert!((contrast_ratio(Color32::BLACK, Color32::WHITE) - 21.0).abs() < 0.01);
+/// let theme = PrismTheme::prism_dark();
+/// assert!(contrast_ratio(theme.palette.text_secondary, theme.neutrals.surface) > 4.5);
+/// ```
+pub fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    fn luminance(c: Color32) -> f32 {
+        let linear = |v: u8| {
+            let v = f32::from(v) / 255.0;
+            if v <= 0.040_45 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let [r, g, b, _] = c.to_srgba_unmultiplied();
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Near-black or white, whichever reads better on top of `background`.
+///
+/// White is preferred on mid-tones (saturated brand colors look heavier with dark labels) as
+/// long as it reaches 4.5:1.
+pub fn readable_ink(background: Color32) -> Color32 {
+    const INK: Color32 = Color32::from_rgb(17, 17, 20);
+    if contrast_ratio(background, Color32::WHITE) >= 4.5
+        || contrast_ratio(background, Color32::WHITE) >= contrast_ratio(background, INK)
+    {
+        Color32::WHITE
+    } else {
+        INK
     }
 }
 

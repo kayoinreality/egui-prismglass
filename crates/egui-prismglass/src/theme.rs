@@ -14,13 +14,19 @@
 //! - [`SurfaceStyle::Layered`]: solid, flat content with glass reserved for floating layers
 //!   (sidebars, popovers, menus, floating toolbars).
 //! - [`SurfaceStyle::Frosted`]: the same language with every container made of frosted glass.
+//!
+//! The **Spectrum** presets ([`PrismTheme::spectrum_dark`], [`PrismTheme::spectrum_light`]) are
+//! the opposite pole: absolute black (or white), Geist typography, no glass, no gradients, and
+//! color only where it carries a signal. They were designed for the `PrismCast` streaming studio.
 
 use egui::{Color32, Context, CornerRadius, Id, Shadow, Stroke, Visuals};
 
+use crate::spectrum::SpectrumTokens;
 use crate::tokens::{
-    AccentPalette, BackdropScene, GlassElevation, GlassSurfaceTokens, PrismNeutrals, PrismPalette,
-    RadiusTokens, SpacingTokens,
+    AccentPalette, BackdropScene, Density, EdgeStyle, GlassElevation, GlassSurfaceTokens,
+    MotionTokens, PrismNeutrals, PrismPalette, RadiusTokens, SpacingTokens,
 };
+use crate::typography::Typeface;
 
 const THEME_STORAGE_ID: &str = "egui_prismglass_active_theme";
 
@@ -50,18 +56,22 @@ pub enum SurfaceStyle {
     /// Prism design language with every container (panels, cards, sidebars, popovers) made of
     /// frosted glass over the backdrop.
     Frosted,
+    /// Monochrome, fully opaque surfaces on absolute black or white. Hierarchy comes from
+    /// hairlines and ink steps; color is reserved for signals (see [`crate::SpectrumTokens`]).
+    Spectrum,
 }
 
 impl SurfaceStyle {
-    /// Returns `true` for the Prism design language ([`Self::Layered`] and [`Self::Frosted`]).
+    /// Returns `true` for the current design language ([`Self::Layered`], [`Self::Frosted`] and
+    /// [`Self::Spectrum`]), `false` for the classic v0.2 styles.
     pub fn is_prism(self) -> bool {
-        matches!(self, Self::Layered | Self::Frosted)
+        matches!(self, Self::Layered | Self::Frosted | Self::Spectrum)
     }
 
     /// Returns `true` when the style paints a backdrop scene and may use real GPU blur
-    /// (every style except [`Self::Minimal`]).
+    /// (every style except the fully opaque [`Self::Minimal`] and [`Self::Spectrum`]).
     pub fn uses_backdrop(self) -> bool {
-        !matches!(self, Self::Minimal)
+        !matches!(self, Self::Minimal | Self::Spectrum)
     }
 
     /// Human-readable label for UI pickers.
@@ -71,6 +81,7 @@ impl SurfaceStyle {
             Self::Minimal => "Neumorphic",
             Self::Layered => "Layered",
             Self::Frosted => "All glass",
+            Self::Spectrum => "Spectrum",
         }
     }
 }
@@ -98,9 +109,31 @@ pub enum PrismPreset {
     MinimalLight,
     /// Ultra-clean solid **Minimal Dark** (`#18191E` cards on `#121317`, zero translucency, hairline borders).
     MinimalDark,
+    /// **Spectrum Dark**: absolute black, white light, Geist, color only as a signal.
+    SpectrumDark,
+    /// **Spectrum Light**: the same language on white paper.
+    SpectrumLight,
 }
 
 impl PrismPreset {
+    /// Every built-in preset, current ones first.
+    pub const ALL: [Self; 11] = [
+        Self::PrismDark,
+        Self::PrismLight,
+        Self::PrismGlassDark,
+        Self::PrismGlassLight,
+        Self::SpectrumDark,
+        Self::SpectrumLight,
+        Self::Frost,
+        Self::Onyx,
+        Self::Glacial,
+        Self::MinimalLight,
+        Self::MinimalDark,
+    ];
+
+    /// The two Spectrum presets (monochrome, designed for `PrismCast`).
+    pub const SPECTRUM: [Self; 2] = [Self::SpectrumDark, Self::SpectrumLight];
+
     /// The four Prism presets (two polarities × two materials).
     pub const PRISM: [Self; 4] = [
         Self::PrismDark,
@@ -130,6 +163,8 @@ impl PrismPreset {
             Self::Glacial => "Glacial Glass",
             Self::MinimalLight => "Minimal Light",
             Self::MinimalDark => "Minimal Dark",
+            Self::SpectrumDark => "Spectrum Dark",
+            Self::SpectrumLight => "Spectrum Light",
         }
     }
 
@@ -140,6 +175,7 @@ impl PrismPreset {
             Self::PrismGlassDark | Self::PrismGlassLight => SurfaceStyle::Frosted,
             Self::Frost | Self::Onyx | Self::Glacial => SurfaceStyle::Glass,
             Self::MinimalLight | Self::MinimalDark => SurfaceStyle::Minimal,
+            Self::SpectrumDark | Self::SpectrumLight => SurfaceStyle::Spectrum,
         }
     }
 
@@ -155,6 +191,8 @@ impl PrismPreset {
             Self::Glacial => PrismTheme::glacial(),
             Self::MinimalLight => PrismTheme::minimal_light(),
             Self::MinimalDark => PrismTheme::minimal_dark(),
+            Self::SpectrumDark => PrismTheme::spectrum_dark(),
+            Self::SpectrumLight => PrismTheme::spectrum_light(),
         }
     }
 }
@@ -211,6 +249,18 @@ pub struct PrismTheme {
     pub vibrancy_scale: f32,
     /// Global frosted micro-grain multiplier (`0.0..=2.5`).
     pub grain_scale: f32,
+    /// Typeface used by [`crate::prism_font`] and [`crate::prism_numeric_font`].
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub typeface: Typeface,
+    /// How tightly controls and rows are packed.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub density: Density,
+    /// Animation durations and the reduced-motion switch.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub motion: MotionTokens,
+    /// Signal colors for meters, live indicators and status.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub spectrum: SpectrumTokens,
 }
 
 impl Default for PrismTheme {
@@ -272,6 +322,7 @@ impl PrismTheme {
             chromatic_dispersion: 0.28,
             grain_intensity: 0.012,
             blur_tint_alpha: 0.52,
+            edge: EdgeStyle::Beveled,
         };
 
         let surface_card = GlassSurfaceTokens {
@@ -298,6 +349,7 @@ impl PrismTheme {
             chromatic_dispersion: 0.42,
             grain_intensity: 0.014,
             blur_tint_alpha: 0.48,
+            edge: EdgeStyle::Beveled,
         };
 
         let surface_floating = GlassSurfaceTokens {
@@ -324,6 +376,7 @@ impl PrismTheme {
             chromatic_dispersion: 0.50,
             grain_intensity: 0.015,
             blur_tint_alpha: 0.44,
+            edge: EdgeStyle::Beveled,
         };
 
         let surface_sidebar = GlassSurfaceTokens {
@@ -350,6 +403,7 @@ impl PrismTheme {
             chromatic_dispersion: 0.34,
             grain_intensity: 0.014,
             blur_tint_alpha: 0.50,
+            edge: EdgeStyle::Beveled,
         };
 
         let surface_panel = GlassSurfaceTokens {
@@ -376,6 +430,7 @@ impl PrismTheme {
             chromatic_dispersion: 0.34,
             grain_intensity: 0.014,
             blur_tint_alpha: 0.48,
+            edge: EdgeStyle::Beveled,
         };
 
         Self {
@@ -403,6 +458,10 @@ impl PrismTheme {
             dispersion_scale: 1.0,
             vibrancy_scale: 1.0,
             grain_scale: 1.0,
+            typeface: Typeface::Inter,
+            density: Density::default(),
+            motion: MotionTokens::default(),
+            spectrum: SpectrumTokens::default(),
         }
     }
 
@@ -451,6 +510,7 @@ impl PrismTheme {
             chromatic_dispersion: 0.18,
             grain_intensity: 0.014,
             blur_tint_alpha: 0.62,
+            edge: EdgeStyle::Beveled,
         };
 
         let surface_card = GlassSurfaceTokens {
@@ -477,6 +537,7 @@ impl PrismTheme {
             chromatic_dispersion: 0.28,
             grain_intensity: 0.016,
             blur_tint_alpha: 0.58,
+            edge: EdgeStyle::Beveled,
         };
 
         let surface_floating = GlassSurfaceTokens {
@@ -503,6 +564,7 @@ impl PrismTheme {
             chromatic_dispersion: 0.35,
             grain_intensity: 0.018,
             blur_tint_alpha: 0.55,
+            edge: EdgeStyle::Beveled,
         };
 
         let surface_sidebar = GlassSurfaceTokens {
@@ -529,6 +591,7 @@ impl PrismTheme {
             chromatic_dispersion: 0.22,
             grain_intensity: 0.015,
             blur_tint_alpha: 0.60,
+            edge: EdgeStyle::Beveled,
         };
 
         let surface_panel = GlassSurfaceTokens {
@@ -555,6 +618,7 @@ impl PrismTheme {
             chromatic_dispersion: 0.22,
             grain_intensity: 0.015,
             blur_tint_alpha: 0.60,
+            edge: EdgeStyle::Beveled,
         };
 
         Self {
@@ -582,6 +646,10 @@ impl PrismTheme {
             dispersion_scale: 1.0,
             vibrancy_scale: 1.0,
             grain_scale: 1.0,
+            typeface: Typeface::Inter,
+            density: Density::default(),
+            motion: MotionTokens::default(),
+            spectrum: SpectrumTokens::default(),
         }
     }
 
@@ -705,6 +773,7 @@ impl PrismTheme {
             chromatic_dispersion: 0.0,
             grain_intensity: 0.0,
             blur_tint_alpha: 1.0,
+            edge: EdgeStyle::Beveled,
         };
 
         let drop_card = Shadow {
@@ -831,6 +900,7 @@ impl PrismTheme {
             chromatic_dispersion: 0.0,
             grain_intensity: 0.0,
             blur_tint_alpha: 1.0,
+            edge: EdgeStyle::Beveled,
         };
 
         let drop_card = Shadow {
@@ -932,6 +1002,27 @@ impl PrismTheme {
         self
     }
 
+    /// Builder that selects the control [`Density`] and returns `self`.
+    #[must_use]
+    pub fn with_density(mut self, density: Density) -> Self {
+        self.density = density;
+        self
+    }
+
+    /// Builder that turns animations off (`true`) or back on, and returns `self`.
+    #[must_use]
+    pub fn with_reduced_motion(mut self, reduced: bool) -> Self {
+        self.motion.reduced = reduced;
+        self
+    }
+
+    /// Builder that selects the [`Typeface`] and returns `self`.
+    #[must_use]
+    pub fn with_typeface(mut self, typeface: Typeface) -> Self {
+        self.typeface = typeface;
+        self
+    }
+
     /// Updates the theme's active vibrant [`AccentPalette`] in place, harmonizing brand accents
     /// and glass prism edge highlights.
     pub fn set_accent_palette(&mut self, accent: AccentPalette) {
@@ -942,7 +1033,13 @@ impl PrismTheme {
         } else {
             accent.primary(is_dark)
         };
-        let companion = accent.companion(is_dark);
+        let mut companion = accent.companion(is_dark);
+        let mut primary = primary;
+        if self.surface_style == SurfaceStyle::Spectrum && accent == AccentPalette::Graphite {
+            // In the monochrome language "Ink" is exactly the text color: pure light.
+            primary = self.palette.text_primary;
+            companion = self.palette.text_primary;
+        }
 
         self.palette.accent = primary;
         self.palette.accent_warm = companion;
@@ -1013,7 +1110,10 @@ impl PrismTheme {
                 .with_blur_radius(tokens.blur_radius * self.blur_radius_scale.clamp(0.0, 2.5))
                 .with_vibrancy(tokens.vibrancy * self.vibrancy_scale.clamp(0.5, 1.8))
                 .with_grain(tokens.grain_intensity * self.grain_scale.clamp(0.0, 3.0)),
-            SurfaceStyle::Minimal | SurfaceStyle::Layered | SurfaceStyle::Frosted => scaled,
+            SurfaceStyle::Minimal
+            | SurfaceStyle::Layered
+            | SurfaceStyle::Frosted
+            | SurfaceStyle::Spectrum => scaled,
         }
     }
 
@@ -1028,8 +1128,23 @@ impl PrismTheme {
         };
         ctx.set_theme(egui_theme);
 
-        let previous_was_prism =
-            Self::from_ctx_opt(ctx).is_some_and(|prev| prev.surface_style.is_prism());
+        let previous = Self::from_ctx_opt(ctx);
+        let previous_was_prism = previous
+            .as_ref()
+            .is_some_and(|prev| prev.surface_style.is_prism());
+        crate::typography::set_active_typeface(ctx, self.typeface);
+        crate::anim::set_motion(ctx, self.motion);
+
+        // egui's own animations (collapsing headers, scroll bars, checkmarks) follow the switch.
+        let was_reduced = previous.is_some_and(|prev| prev.motion.reduced);
+        if self.motion.reduced != was_reduced {
+            let time = if self.motion.reduced {
+                0.0
+            } else {
+                egui::Style::default().animation_time
+            };
+            ctx.all_styles_mut(|style| style.animation_time = time);
+        }
 
         if self.surface_style.is_prism() {
             self.apply_prism_style(ctx);

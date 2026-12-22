@@ -348,6 +348,7 @@ impl GlassToasts {
             return;
         }
         let theme = PrismTheme::from_ctx(ctx);
+        let reduce_motion = self.reduce_motion || theme.motion.reduced;
         let pointer = ctx.pointer_hover_pos();
         let align = self.anchor.align();
         let is_top = self.anchor.is_top();
@@ -362,7 +363,7 @@ impl GlassToasts {
         let visible = self.toasts.len().min(self.max_visible);
         for toast in self.toasts.iter_mut().take(visible) {
             // Timers: appear → live (paused while hovered) → leaving.
-            toast.appear = if self.reduce_motion {
+            toast.appear = if reduce_motion {
                 1.0
             } else {
                 (toast.appear + dt / APPEAR_SECS).min(1.0)
@@ -380,7 +381,7 @@ impl GlassToasts {
             let rect = Rect::from_min_size(pos2(x, pos_y), vec2(width, toast.height));
             let hovered = pointer.is_some_and(|p| rect.contains(p));
             if let Some(l) = toast.leaving.as_mut() {
-                *l = if self.reduce_motion {
+                *l = if reduce_motion {
                     1.0
                 } else {
                     *l + dt / LEAVE_SECS

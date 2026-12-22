@@ -4,12 +4,13 @@
 
 use egui::{Color32, Context, CornerRadius, Shadow, Stroke, TextStyle, Visuals, vec2};
 
+use crate::spectrum::SpectrumTokens;
 use crate::theme::{PrismTheme, SurfaceStyle, ThemeMode};
 use crate::tokens::{
-    AccentPalette, BackdropScene, GlassSurfaceTokens, PrismNeutrals, PrismPalette, RadiusTokens,
-    SpacingTokens, blend_colors,
+    AccentPalette, BackdropScene, Density, EdgeStyle, GlassSurfaceTokens, MotionTokens,
+    PrismNeutrals, PrismPalette, RadiusTokens, SpacingTokens, blend_colors, readable_ink,
 };
-use crate::typography::{FontWeight, prism_font};
+use crate::typography::{FontWeight, Typeface, prism_font, prism_mono_font};
 
 /// Opaque content surface: flat fill plus a hairline border, no optics.
 fn solid(fill: Color32, border: Color32, radius: f32, shadow: Shadow) -> GlassSurfaceTokens {
@@ -32,6 +33,7 @@ fn solid(fill: Color32, border: Color32, radius: f32, shadow: Shadow) -> GlassSu
         chromatic_dispersion: 0.0,
         grain_intensity: 0.0,
         blur_tint_alpha: 1.0,
+        edge: EdgeStyle::Hairline,
     }
 }
 
@@ -72,6 +74,7 @@ fn glass(spec: &GlassSpec) -> GlassSurfaceTokens {
         chromatic_dispersion: 0.0,
         grain_intensity: 0.0,
         blur_tint_alpha: spec.blur_tint_alpha,
+        edge: EdgeStyle::Hairline,
     }
 }
 
@@ -111,9 +114,12 @@ impl PrismTheme {
 
     /// Builds a Prism theme for any polarity and material.
     ///
-    /// `style` must be [`SurfaceStyle::Layered`] or [`SurfaceStyle::Frosted`]; any other value
-    /// is treated as [`SurfaceStyle::Layered`].
+    /// [`SurfaceStyle::Spectrum`] returns [`PrismTheme::spectrum`]; the classic styles are
+    /// treated as [`SurfaceStyle::Layered`].
     pub fn prism(mode: ThemeMode, style: SurfaceStyle) -> Self {
+        if style == SurfaceStyle::Spectrum {
+            return Self::spectrum(mode);
+        }
         let style = if style.is_prism() {
             style
         } else {
@@ -124,11 +130,11 @@ impl PrismTheme {
 
         let palette = if dark {
             PrismPalette {
-                canvas: Color32::from_rgb(7, 7, 12),
-                canvas_secondary: Color32::from_rgb(219, 39, 119),
-                orb_primary: Color32::from_rgb(124, 58, 237),
-                orb_secondary: Color32::from_rgb(37, 99, 235),
-                orb_accent: Color32::from_rgb(13, 148, 136),
+                canvas: Color32::from_rgb(9, 9, 13),
+                canvas_secondary: Color32::from_rgb(104, 38, 84),
+                orb_primary: Color32::from_rgb(74, 54, 148),
+                orb_secondary: Color32::from_rgb(34, 72, 140),
+                orb_accent: Color32::from_rgb(16, 84, 88),
                 text_primary: Color32::from_rgb(237, 237, 240),
                 text_secondary: Color32::from_rgb(161, 161, 170),
                 text_muted: Color32::from_rgb(138, 138, 148),
@@ -141,10 +147,10 @@ impl PrismTheme {
         } else {
             PrismPalette {
                 canvas: Color32::from_rgb(232, 235, 244),
-                canvas_secondary: Color32::from_rgb(244, 114, 182),
-                orb_primary: Color32::from_rgb(167, 139, 250),
-                orb_secondary: Color32::from_rgb(96, 165, 250),
-                orb_accent: Color32::from_rgb(52, 211, 153),
+                canvas_secondary: Color32::from_rgb(240, 178, 208),
+                orb_primary: Color32::from_rgb(190, 176, 246),
+                orb_secondary: Color32::from_rgb(152, 194, 246),
+                orb_accent: Color32::from_rgb(142, 220, 192),
                 text_primary: Color32::from_rgb(24, 24, 27),
                 text_secondary: Color32::from_rgb(82, 82, 91),
                 text_muted: Color32::from_rgb(107, 107, 118),
@@ -323,23 +329,154 @@ impl PrismTheme {
             dispersion_scale: 1.0,
             vibrancy_scale: 1.0,
             grain_scale: 1.0,
+            typeface: Typeface::Inter,
+            density: Density::default(),
+            motion: MotionTokens::default(),
+            spectrum: SpectrumTokens::default(),
         }
     }
 
-    /// Returns a copy of this Prism theme switched to another material
-    /// ([`SurfaceStyle::Layered`] or [`SurfaceStyle::Frosted`]), keeping polarity, accent,
-    /// backdrop scene, blur setting, spacing, radius, and scale multipliers. Classic themes are
-    /// returned unchanged.
+    /// **Spectrum Dark**: absolute black, white light, Geist, color only as a signal.
+    pub fn spectrum_dark() -> Self {
+        Self::spectrum(ThemeMode::Dark)
+    }
+
+    /// **Spectrum Light**: the Spectrum language on white paper.
+    pub fn spectrum_light() -> Self {
+        Self::spectrum(ThemeMode::Light)
+    }
+
+    /// Builds a Spectrum theme: the monochrome language designed for the `PrismCast` streaming
+    /// studio.
+    ///
+    /// Everything is opaque and flat. Depth comes from four ink steps and two hairlines, the
+    /// accent is the text color itself ([`AccentPalette::Graphite`]), and hues are left to
+    /// signals (see [`SpectrumTokens`]). Any other [`AccentPalette`] still works when a product
+    /// needs its brand color.
+    pub fn spectrum(mode: ThemeMode) -> Self {
+        let dark = mode == ThemeMode::Dark;
+        let rgb = Color32::from_rgb;
+        let signal = SpectrumTokens::PRISM;
+        let mut theme = Self::prism(mode, SurfaceStyle::Layered);
+        theme.name = String::from(if dark {
+            "Spectrum Dark"
+        } else {
+            "Spectrum Light"
+        });
+        theme.surface_style = SurfaceStyle::Spectrum;
+        theme.backdrop_scene = BackdropScene::None;
+        theme.typeface = Typeface::Geist;
+        theme.real_blur_enabled = false;
+
+        // The third text step is one notch stronger than in PrismCast, so that captions keep
+        // 4.5:1 contrast on every ink step.
+        let (canvas, text, text_2, text_3) = if dark {
+            (
+                Color32::BLACK,
+                rgb(0xF5, 0xF5, 0xF7),
+                rgb(0xA1, 0xA1, 0xA6),
+                rgb(0x7E, 0x7E, 0x84),
+            )
+        } else {
+            (
+                Color32::WHITE,
+                rgb(0x0A, 0x0A, 0x0B),
+                rgb(0x4A, 0x4A, 0x50),
+                rgb(0x6A, 0x6A, 0x70),
+            )
+        };
+        theme.palette = PrismPalette {
+            canvas,
+            canvas_secondary: canvas,
+            orb_primary: canvas,
+            orb_secondary: canvas,
+            orb_accent: canvas,
+            text_primary: text,
+            text_secondary: text_2,
+            text_muted: text_3,
+            accent: text,
+            accent_warm: text,
+            // Signals double as text on light paper, where the pure spectrum is too pale.
+            success: if dark {
+                signal.green
+            } else {
+                rgb(0x1E, 0x80, 0x46)
+            },
+            warning: if dark {
+                signal.yellow
+            } else {
+                rgb(0x8F, 0x66, 0x00)
+            },
+            danger: if dark {
+                rgb(0xEE, 0x5A, 0x50)
+            } else {
+                rgb(0xC9, 0x2F, 0x27)
+            },
+        };
+        theme.neutrals = if dark {
+            PrismNeutrals::SPECTRUM_DARK
+        } else {
+            PrismNeutrals::SPECTRUM_LIGHT
+        };
+        theme.radius = RadiusTokens {
+            sm: 6.0,
+            md: 8.0,
+            lg: 12.0,
+            xl: 16.0,
+            pill: 999.0,
+        };
+        theme.set_accent_palette(AccentPalette::Graphite);
+
+        let n = theme.neutrals;
+        let group = solid(n.surface, n.border, theme.radius.lg, Shadow::NONE);
+        theme.surface_subtle = group;
+        theme.surface_card = group;
+        theme.surface_panel = solid(canvas, n.border, theme.radius.lg, Shadow::NONE);
+        theme.surface_sidebar = solid(canvas, n.border, 0.0, Shadow::NONE);
+        // Floating layers are opaque on purpose: text over live video must never compete with it.
+        theme.surface_floating = solid(
+            if dark {
+                rgb(14, 14, 16)
+            } else {
+                rgb(250, 250, 251)
+            },
+            n.border_strong,
+            theme.radius.xl,
+            shadow(
+                30,
+                80,
+                Color32::from_black_alpha(if dark { 179 } else { 46 }),
+            ),
+        );
+        theme
+    }
+
+    /// Returns a copy of this theme switched to another material ([`SurfaceStyle::Layered`],
+    /// [`SurfaceStyle::Frosted`] or [`SurfaceStyle::Spectrum`]), keeping polarity, density,
+    /// motion, blur setting and scale multipliers. Classic themes are returned unchanged.
+    ///
+    /// Between Layered and Frosted the accent, backdrop scene, typeface, spacing and radius are
+    /// kept too. Spectrum brings its own (ink accent, Geist, flat canvas), because they are what
+    /// makes it a different language.
     #[must_use]
     pub fn with_material(self, style: SurfaceStyle) -> Self {
         if !self.surface_style.is_prism() || !style.is_prism() {
             return self;
         }
         let mut next = Self::prism(self.mode, style);
-        next.backdrop_scene = self.backdrop_scene;
+        let same_language =
+            (self.surface_style == SurfaceStyle::Spectrum) == (style == SurfaceStyle::Spectrum);
+        if same_language {
+            next.backdrop_scene = self.backdrop_scene;
+            next.spacing = self.spacing;
+            next.radius = self.radius;
+            next.typeface = self.typeface;
+            next.set_accent_palette(self.accent_palette);
+        }
+        next.density = self.density;
+        next.motion = self.motion;
+        next.spectrum = self.spectrum;
         next.real_blur_enabled = self.real_blur_enabled;
-        next.spacing = self.spacing;
-        next.radius = self.radius;
         next.glass_opacity_scale = self.glass_opacity_scale;
         next.specular_scale = self.specular_scale;
         next.radius_scale = self.radius_scale;
@@ -349,18 +486,20 @@ impl PrismTheme {
         next.dispersion_scale = self.dispersion_scale;
         next.vibrancy_scale = self.vibrancy_scale;
         next.grain_scale = self.grain_scale;
-        next.set_accent_palette(self.accent_palette);
         next
     }
 
     /// Color for text and icons drawn on top of a solid accent fill.
     pub fn on_accent(&self) -> Color32 {
-        let [r, g, b, _] = self.palette.accent.to_srgba_unmultiplied();
-        let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
-        if luma > 160.0 {
-            Color32::from_rgb(17, 17, 20)
-        } else {
-            Color32::WHITE
+        readable_ink(self.palette.accent)
+    }
+
+    /// Color of the keyboard focus ring: the accent, lifted in dark themes so it stays visible
+    /// next to accent-colored fills.
+    pub fn focus_color(&self) -> Color32 {
+        match self.mode {
+            ThemeMode::Dark => blend_colors(self.palette.accent, Color32::WHITE, 0.35),
+            ThemeMode::Light => self.palette.accent,
         }
     }
 
@@ -376,14 +515,21 @@ impl PrismTheme {
         };
 
         let radius = CornerRadius::same(self.radius.md as u8);
-        let window_fill = if dark {
+        let window_fill = if self.surface_style == SurfaceStyle::Spectrum {
+            self.surface_floating.tint
+        } else if dark {
             Color32::from_rgb(28, 28, 34)
         } else {
             Color32::WHITE
         };
 
         visuals.override_text_color = Some(p.text_primary);
-        visuals.panel_fill = n.surface;
+        // The canvas, not the group fill, sits behind content in the monochrome language.
+        visuals.panel_fill = if self.surface_style == SurfaceStyle::Spectrum {
+            p.canvas
+        } else {
+            n.surface
+        };
         visuals.window_fill = window_fill;
         visuals.window_stroke = Stroke::new(1.0, n.border_strong);
         visuals.window_shadow = self.surface_floating.shadow;
@@ -438,7 +584,7 @@ impl PrismTheme {
         ctx.all_styles_mut(|style| {
             style.spacing.item_spacing = vec2(spacing.sm, spacing.sm);
             style.spacing.button_padding = vec2(spacing.md, 6.0);
-            style.spacing.interact_size.y = 28.0;
+            style.spacing.interact_size.y = self.density.height(28.0);
             style.spacing.window_margin = egui::Margin::same(spacing.md as i8);
             style.spacing.menu_margin = egui::Margin::same(4);
             style.interaction.selectable_labels = true;
@@ -451,6 +597,7 @@ pub(crate) fn apply_prism_text_styles(ctx: &Context) {
     let button = prism_font(ctx, 13.0, FontWeight::Medium);
     let heading = prism_font(ctx, 20.0, FontWeight::Semibold);
     let small = prism_font(ctx, 12.0, FontWeight::Regular);
+    let mono = prism_mono_font(ctx, 12.0, FontWeight::Regular);
     ctx.all_styles_mut(|style| {
         style.text_styles.insert(TextStyle::Body, body.clone());
         style.text_styles.insert(TextStyle::Button, button.clone());
@@ -458,13 +605,11 @@ pub(crate) fn apply_prism_text_styles(ctx: &Context) {
             .text_styles
             .insert(TextStyle::Heading, heading.clone());
         style.text_styles.insert(TextStyle::Small, small.clone());
-        style
-            .text_styles
-            .insert(TextStyle::Monospace, egui::FontId::monospace(12.0));
+        style.text_styles.insert(TextStyle::Monospace, mono.clone());
     });
 }
 
-#[cfg(feature = "inter")]
+#[cfg(any(feature = "inter", feature = "geist"))]
 pub(crate) fn refresh_prism_text_styles_if_active(ctx: &Context) {
     if PrismTheme::from_ctx_opt(ctx).is_some_and(|theme| theme.surface_style.is_prism()) {
         apply_prism_text_styles(ctx);

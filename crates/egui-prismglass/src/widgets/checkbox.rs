@@ -50,7 +50,8 @@ impl Widget for GlassCheckbox<'_> {
             .as_ref()
             .map_or(box_size, |g| box_size + 8.0 + g.size().x);
         let enabled = ui.is_enabled();
-        let (rect, mut response) = ui.allocate_exact_size(vec2(width, 20.0), Sense::click());
+        let (rect, mut response) =
+            ui.allocate_exact_size(vec2(width, theme.density.height(20.0)), Sense::click());
         if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -116,6 +117,7 @@ impl Widget for GlassCheckbox<'_> {
                     theme.palette.text_primary,
                 );
             }
+            crate::focus::paint_focus_ring(ui, &response, bx, 4.0);
         }
         response
     }

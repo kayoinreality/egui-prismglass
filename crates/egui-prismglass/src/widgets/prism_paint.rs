@@ -20,22 +20,20 @@ pub(crate) fn fill(painter: &Painter, rect: Rect, radius: f32, fill: Color32, bo
     }
 }
 
-/// A 1px highlight along the top inner edge (the "inset 0 1px 0" sheen of solid buttons).
-pub(crate) fn top_highlight(painter: &Painter, rect: Rect, radius: f32, color: Color32) {
-    let r = radius.min(rect.height() * 0.5);
-    if color.a() == 0 || rect.width() < 2.0 * r + 2.0 {
-        return;
-    }
-    let y = rect.min.y + 1.0;
-    painter.line_segment(
-        [pos2(rect.min.x + r, y), pos2(rect.max.x - r, y)],
-        Stroke::new(1.0, color),
-    );
-}
-
 pub(crate) fn drop_shadow(painter: &Painter, rect: Rect, radius: f32, shadow: Shadow) {
     if shadow.color.a() > 0 {
         painter.add(shadow.as_shape(rect, corner(radius.min(rect.height() * 0.5))));
+    }
+}
+
+/// Slider knob: white with a contact shadow, or flat ink in the monochrome Spectrum language.
+pub(crate) fn theme_knob(painter: &Painter, theme: &PrismTheme, center: Pos2, radius: f32) {
+    if theme.surface_style == SurfaceStyle::Spectrum {
+        // A gap in the canvas color keeps the knob legible on top of the filled rail.
+        painter.circle_filled(center, radius + 1.5, theme.palette.canvas);
+        painter.circle_filled(center, radius, theme.palette.text_primary);
+    } else {
+        knob(painter, center, radius);
     }
 }
 
@@ -67,8 +65,22 @@ pub(crate) fn control_colors(theme: &PrismTheme) -> (Color32, Color32) {
             Color32::from_rgba_unmultiplied(255, 255, 255, 150),
             Color32::from_rgba_unmultiplied(0, 0, 0, 24),
         ),
+        (SurfaceStyle::Spectrum, _) => (Color32::TRANSPARENT, theme.neutrals.border_strong),
         _ => (theme.neutrals.raised, theme.neutrals.border_strong),
     }
+}
+
+/// Lays out one line of text, ending in an ellipsis when it is wider than `max_width`.
+pub(crate) fn elided(
+    painter: &Painter,
+    text: impl Into<String>,
+    font: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width.max(0.0));
+    painter.layout_job(job)
 }
 
 /// Recessed track color (slider rails, progress tracks, switch off state).
