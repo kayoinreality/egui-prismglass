@@ -198,10 +198,15 @@ mod bundled {
             key: "prism-geist-mono-400".to_owned(),
             data: MONO_REGULAR,
             wght: None,
-            families: vec![(
-                named(Typeface::Geist.numeric_family(FontWeight::Regular)),
-                FontPriority::Highest,
-            )],
+            families: vec![
+                (
+                    named(Typeface::Geist.numeric_family(FontWeight::Regular)),
+                    FontPriority::Highest,
+                ),
+                // Only a fallback: it keeps the app's own monospaced font in front, but code
+                // still renders in apps that turned egui's `default_fonts` off.
+                (FontFamily::Monospace, FontPriority::Lowest),
+            ],
         });
         // The monospaced cut has no semibold; Medium already reads as emphasis next to Regular.
         faces.push(Face {
@@ -237,6 +242,7 @@ mod bundled {
             ];
             if weight == FontWeight::Regular {
                 families.push((FontFamily::Proportional, FontPriority::Highest));
+                families.push((FontFamily::Monospace, FontPriority::Lowest));
             }
             if Typeface::Geist.is_bundled() {
                 // Inter covers far more scripts than Geist, so it backs it up.

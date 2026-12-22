@@ -153,7 +153,7 @@ impl PrismTheme {
                 orb_accent: Color32::from_rgb(142, 220, 192),
                 text_primary: Color32::from_rgb(24, 24, 27),
                 text_secondary: Color32::from_rgb(82, 82, 91),
-                text_muted: Color32::from_rgb(107, 107, 118),
+                text_muted: Color32::from_rgb(104, 104, 115),
                 accent: accent.prism(false),
                 accent_warm: accent.companion(false),
                 success: Color32::from_rgb(24, 160, 88),

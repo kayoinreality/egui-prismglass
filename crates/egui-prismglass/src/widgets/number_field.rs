@@ -28,6 +28,9 @@ pub struct GlassNumberField<'a> {
     drag: DragValue<'a>,
     label: Option<String>,
     width: f32,
+    /// Change per point dragged, when it was set here.
+    speed: f64,
+    integral: bool,
 }
 
 impl<'a> GlassNumberField<'a> {
@@ -37,6 +40,8 @@ impl<'a> GlassNumberField<'a> {
             drag: DragValue::new(value),
             label: None,
             width: 104.0,
+            speed: 0.0,
+            integral: N::INTEGRAL,
         }
     }
 
@@ -52,8 +57,10 @@ impl<'a> GlassNumberField<'a> {
         self
     }
 
-    /// How much the value changes per point dragged.
+    /// How much the value changes per point dragged, and per press of an arrow key (whole numbers
+    /// always move by at least 1 per press).
     pub fn speed(mut self, speed: f64) -> Self {
+        self.speed = speed;
         self.drag = self.drag.speed(speed);
         self
     }
@@ -130,7 +137,13 @@ impl Widget for GlassNumberField<'_> {
         }
         style.visuals.extreme_bg_color = egui::Color32::TRANSPARENT;
         style.visuals.selection.stroke = egui::Stroke::NONE;
-        let mut response = child.add(self.drag.min_size(vec2(24.0, height)));
+        let mut drag = self.drag.min_size(vec2(24.0, height));
+        // `DragValue` steps integers by its drag speed too, 0.25 by default, which rounds back to
+        // the same number: arrow keys would do nothing.
+        if self.integral && !ui.ctx().is_being_dragged(child.next_auto_id()) {
+            drag = drag.speed(self.speed.max(1.0));
+        }
+        let mut response = child.add(drag);
         if let Some(name) = name {
             response = response.accessible_name(name);
         }

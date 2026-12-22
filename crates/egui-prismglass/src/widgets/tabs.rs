@@ -93,6 +93,35 @@ impl Widget for GlassTabs<'_> {
             egui::Stroke::new(1.0, theme.neutrals.border),
         );
 
+        // Arrow keys move the selection and the focus together, as in every desktop tab bar.
+        let count = galleys.len();
+        let focused = (0..count).find(|&i| ctx.memory(|m| m.has_focus(bar.id.with(i))));
+        if let Some(from) = focused
+            && enabled
+        {
+            let to = ctx.input_mut(|i| {
+                let mut key = |key| i.consume_key(egui::Modifiers::NONE, key);
+                if key(egui::Key::ArrowRight) {
+                    Some((from + 1) % count)
+                } else if key(egui::Key::ArrowLeft) {
+                    Some((from + count - 1) % count)
+                } else if key(egui::Key::Home) {
+                    Some(0)
+                } else if key(egui::Key::End) {
+                    Some(count - 1)
+                } else {
+                    None
+                }
+            });
+            if let Some(to) = to {
+                ctx.memory_mut(|m| m.request_focus(bar.id.with(to)));
+                if *self.selected != to {
+                    *self.selected = to;
+                    bar.mark_changed();
+                }
+            }
+        }
+
         let mut x = rect.left();
         let mut underline = None;
         for (i, (main, count, width)) in galleys.into_iter().enumerate() {
@@ -101,6 +130,7 @@ impl Widget for GlassTabs<'_> {
                 pos2(x + width + GAP * 0.5, rect.bottom()),
             );
             let tab = ui.interact(hit, bar.id.with(i), Sense::click());
+            crate::focus::capture_arrows(ui, &tab, true, false);
             if tab.clicked() && *self.selected != i {
                 *self.selected = i;
                 bar.mark_changed();
