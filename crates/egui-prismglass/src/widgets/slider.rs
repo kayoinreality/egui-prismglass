@@ -6,7 +6,7 @@ use egui::{
     Align2, Color32, CornerRadius, FontId, Response, Sense, Stroke, Ui, Widget, pos2, vec2,
 };
 
-use crate::theme::{PrismTheme, ThemeMode};
+use crate::theme::{PrismTheme, SurfaceStyle, ThemeMode};
 use crate::tokens::scale_alpha;
 
 /// A frosted-glass horizontal slider with a luminous filled track, specular thumb,
@@ -100,6 +100,7 @@ fn update_slider_interaction(
         }
     }
 
+    crate::focus::capture_arrows(ui, response, true, true);
     if response.has_focus() {
         let cur = if value.is_finite() {
             value.clamp(min, max)
@@ -254,6 +255,7 @@ impl Widget for GlassSlider<'_> {
             };
             ui.painter()
                 .circle_stroke(thumb_center, thumb_r, Stroke::new(1.0, thumb_border));
+            focus_ring(ui, &response, thumb_center, thumb_r);
         }
 
         response
@@ -263,7 +265,7 @@ impl Widget for GlassSlider<'_> {
 impl GlassSlider<'_> {
     /// Prism-style slider: 4pt recessed rail, accent fill, white knob, Inter readout.
     fn prism_ui(self, ui: &mut Ui, theme: &PrismTheme) -> Response {
-        use super::prism_paint::{knob, track_color};
+        use super::prism_paint::{theme_knob, track_color};
         use crate::typography::{FontWeight, prism_font, prism_numeric_font};
 
         let enabled = ui.is_enabled();
@@ -271,13 +273,16 @@ impl GlassSlider<'_> {
         let (min, max, span) = normalize_slider_range(&self.range);
         let header_h = if self.label.is_some() { 22.0 } else { 0.0 };
         let width = ui.available_width().max(120.0);
-        let (outer_rect, mut response) =
-            ui.allocate_exact_size(vec2(width, header_h + 20.0), Sense::click_and_drag());
+        let (outer_rect, mut response) = ui.allocate_exact_size(
+            vec2(width, header_h + theme.density.height(20.0)),
+            Sense::click_and_drag(),
+        );
         let track_rect = egui::Rect::from_min_max(
             pos2(outer_rect.min.x, outer_rect.min.y + header_h),
             outer_rect.max,
         );
-        let thumb_r = 8.0;
+        let spectrum = theme.surface_style == SurfaceStyle::Spectrum;
+        let (thumb_r, rail_h) = if spectrum { (7.0, 3.0) } else { (8.0, 4.0) };
         let rail_min_x = track_rect.min.x + thumb_r;
         let rail_max_x = (track_rect.max.x - thumb_r).max(rail_min_x + 1.0);
 
@@ -323,8 +328,11 @@ impl GlassSlider<'_> {
                 );
             }
             let cy = track_rect.center().y;
-            let rail =
-                egui::Rect::from_min_max(pos2(rail_min_x, cy - 2.0), pos2(rail_max_x, cy + 2.0));
+            // The rail spans the full width, in line with the label; only the knob is inset.
+            let rail = egui::Rect::from_min_max(
+                pos2(track_rect.min.x, cy - rail_h * 0.5),
+                pos2(track_rect.max.x, cy + rail_h * 0.5),
+            );
             painter.rect_filled(rail, CornerRadius::same(2), track_color(theme));
             let thumb_x = rail_min_x + (rail_max_x - rail_min_x) * norm;
             let filled = egui::Rect::from_min_max(rail.min, pos2(thumb_x, rail.max.y));
@@ -332,16 +340,24 @@ impl GlassSlider<'_> {
                 painter.rect_filled(filled, CornerRadius::same(2), accent);
             }
             let center = pos2(thumb_x, cy);
-            if enabled && (response.hovered() || response.dragged()) {
+            if !spectrum && enabled && (response.hovered() || response.dragged()) {
                 painter.circle_filled(center, thumb_r + 4.0, scale_alpha(accent, 0.18));
             }
-            knob(painter, center, thumb_r);
+            theme_knob(painter, theme, center, thumb_r);
+            focus_ring(ui, &response, center, thumb_r);
         }
         response
     }
 }
 
+/// Focus ring around the knob, the part of the slider that the arrow keys move.
+fn focus_ring(ui: &Ui, response: &Response, center: egui::Pos2, thumb_r: f32) {
+    let knob = egui::Rect::from_center_size(center, egui::Vec2::splat(thumb_r * 2.0));
+    crate::focus::paint_focus_ring(ui, response, knob, thumb_r);
+}
+
 #[cfg(test)]
+#[allow(clippy::float_cmp)] // exact values produced by clamps
 mod tests {
     use super::*;
 

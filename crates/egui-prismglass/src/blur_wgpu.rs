@@ -498,24 +498,16 @@ impl BackdropBlurProvider for WgpuBlurProvider {
         );
 
         if is_overlay {
-            // For translucent overlays over live egui content (video stages, 3D viewports),
-            // never paint egui's filled `Shadow::as_shape` behind the glass body (it darkens the
-            // interior behind transparent glass by up to ~85%). Paint exterior-only soft edge
-            // shadows strictly outside the glass silhouette so 100% of live content shines through!
-            if request.shadow != egui::Shadow::NONE || request.contact_shadow != egui::Shadow::NONE
-            {
-                shapes.push(Shape::rect_stroke(
-                    request.rect,
-                    corner_radius,
-                    egui::Stroke::new(6.0, Color32::from_rgba_unmultiplied(0, 0, 0, 22)),
-                    egui::StrokeKind::Outside,
-                ));
-                shapes.push(Shape::rect_stroke(
-                    request.rect,
-                    corner_radius,
-                    egui::Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, 44)),
-                    egui::StrokeKind::Outside,
-                ));
+            // Never paint egui's filled `Shadow::as_shape` behind a translucent body: it would
+            // darken the live content that shows through the glass by up to ~85 %.
+            for shadow in [request.shadow, request.contact_shadow] {
+                if shadow != egui::Shadow::NONE {
+                    shapes.push(crate::painter::exterior_shadow_shape(
+                        request.rect,
+                        request.corner_radius,
+                        shadow,
+                    ));
+                }
             }
         } else {
             // Grounded 3D dual-layer shadows are painted underneath the GPU liquid-glass quad.
@@ -635,7 +627,7 @@ impl GlassCardUniforms {
                 u32::from(req.is_dark),
                 u32::from(target_is_srgb),
                 u32::from(req.translucent_overlay),
-                0,
+                u32::from(req.edge == crate::tokens::EdgeStyle::Hairline),
             ],
         }
     }

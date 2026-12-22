@@ -32,10 +32,10 @@ use backdrop_blur_core::{
     Scale, Tint,
 };
 use backdrop_blur_glow::{FramebufferSize, GlowBlur, current_draw_framebuffer};
-use egui::{Context, CornerRadius, Id, PaintCallback, PaintCallbackInfo, Shape, Ui};
+use egui::{Context, Id, PaintCallback, PaintCallbackInfo, Shape, Ui};
 
 use crate::blur::{BackdropBlurProvider, BackdropRequest, BlurCapability, set_blur_provider};
-use crate::painter::glass_bevel_and_shadow_shapes;
+use crate::painter::{exterior_shadow_shape, glass_bevel_and_shadow_shapes};
 use crate::tokens::GlassSurfaceTokens;
 
 /// Real GPU backdrop-blur provider powered by live-framebuffer OpenGL grab-pass (`glow`).
@@ -105,7 +105,6 @@ impl BackdropBlurProvider for GlowBlurProvider {
 
         let max_r = (request.rect.width().min(request.rect.height()) * 0.5).max(0.0);
         let r = request.corner_radius.min(max_r);
-        let corner_radius = CornerRadius::same(r.round().clamp(0.0, 255.0) as u8);
 
         let mut shapes = Vec::with_capacity(8);
 
@@ -113,19 +112,10 @@ impl BackdropBlurProvider for GlowBlurProvider {
         //    Unlike `blur-wgpu` (which samples a separate backdrop pyramid), `blur-glow` grabs
         //    live pixels directly from the draw framebuffer, so painting `Shadow::as_shape`
         //    (which fills the interior) before the grab pass would darken and muddy the blur.
-        if request.shadow != egui::Shadow::NONE || request.contact_shadow != egui::Shadow::NONE {
-            shapes.push(Shape::rect_stroke(
-                request.rect,
-                corner_radius,
-                egui::Stroke::new(6.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 22)),
-                egui::StrokeKind::Outside,
-            ));
-            shapes.push(Shape::rect_stroke(
-                request.rect,
-                corner_radius,
-                egui::Stroke::new(2.0, egui::Color32::from_rgba_unmultiplied(0, 0, 0, 44)),
-                egui::StrokeKind::Outside,
-            ));
+        for shadow in [request.shadow, request.contact_shadow] {
+            if shadow != egui::Shadow::NONE {
+                shapes.push(exterior_shadow_shape(request.rect, r, shadow));
+            }
         }
 
         // 2. Enqueue live-framebuffer grab-pass blur + frosted tint composite.
@@ -186,6 +176,7 @@ impl BackdropBlurProvider for GlowBlurProvider {
             chromatic_dispersion: request.chromatic_dispersion,
             grain_intensity: request.grain_intensity,
             blur_tint_alpha: 1.0,
+            edge: request.edge,
         };
         shapes.extend(glass_bevel_and_shadow_shapes(
             request.rect,

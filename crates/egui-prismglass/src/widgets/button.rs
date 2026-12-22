@@ -359,6 +359,7 @@ impl Widget for GlassButton {
                     ink,
                 );
             }
+            crate::focus::paint_focus_ring(ui, &response, rect, corner_radius);
         }
 
         response
@@ -367,12 +368,7 @@ impl Widget for GlassButton {
 
 fn contrast_ink(bg: Color32) -> Color32 {
     let [r, g, b, _] = bg.to_srgba_unmultiplied();
-    let luma = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
-    if luma > 160.0 {
-        Color32::from_rgb(17, 17, 20)
-    } else {
-        Color32::WHITE
-    }
+    crate::tokens::readable_ink(Color32::from_rgb(r, g, b))
 }
 
 fn resolve_button_colors(
@@ -466,17 +462,19 @@ fn resolve_button_colors(
         GlassButtonVariant::Secondary => match (theme.surface_style, theme.mode) {
             // Prism styles never reach this table (see `GlassButton::prism_ui`); fall back to
             // the classic glass colors if they ever do.
-            (SurfaceStyle::Layered | SurfaceStyle::Frosted, mode) => resolve_button_colors(
-                &PrismTheme {
-                    surface_style: SurfaceStyle::Glass,
-                    mode,
-                    ..theme.clone()
-                },
-                variant,
-                hovered,
-                pressed,
-                selected,
-            ),
+            (SurfaceStyle::Layered | SurfaceStyle::Frosted | SurfaceStyle::Spectrum, mode) => {
+                resolve_button_colors(
+                    &PrismTheme {
+                        surface_style: SurfaceStyle::Glass,
+                        mode,
+                        ..theme.clone()
+                    },
+                    variant,
+                    hovered,
+                    pressed,
+                    selected,
+                )
+            }
             (SurfaceStyle::Minimal, ThemeMode::Light) => {
                 let fill = if selected {
                     crate::tokens::blend_colors(
@@ -718,15 +716,27 @@ impl GlassButton {
 
     /// Prism-style rendering: flat fills, hairline borders, Inter Medium labels.
     fn prism_ui(self, ui: &mut Ui, theme: &PrismTheme) -> Response {
-        use super::prism_paint::{control_colors, drop_shadow, fill, shade, top_highlight};
+        use super::prism_paint::{control_colors, drop_shadow, fill, shade, with_alpha};
         use crate::typography::{FontWeight, prism_font};
 
         let enabled = self.enabled && ui.is_enabled();
-        let font_id = prism_font(ui.ctx(), self.font_size, FontWeight::Medium);
+        // Black on white looks lighter than white on black, so ink-filled labels go up a weight.
+        let weight = if theme.surface_style == SurfaceStyle::Spectrum
+            && matches!(
+                self.variant,
+                GlassButtonVariant::Primary | GlassButtonVariant::Accent
+            ) {
+            FontWeight::Semibold
+        } else {
+            FontWeight::Medium
+        };
+        let font_id = prism_font(ui.ctx(), self.font_size, weight);
         let accessible_label = self.accessible_label();
         let icon_slot = self.icon_slot();
         let galley = self.layout_label(ui, font_id, enabled);
-        let min_size = self.min_size.unwrap_or(vec2(0.0, 32.0));
+        let min_size = self
+            .min_size
+            .unwrap_or_else(|| vec2(0.0, theme.density.height(32.0)));
         let desired = vec2(
             (galley.size().x
                 + icon_slot
@@ -761,7 +771,7 @@ impl GlassButton {
         } else {
             theme.radius.md * theme.radius_scale.clamp(0.0, 2.0)
         };
-        let alpha = if enabled { 1.0 } else { 0.42 };
+        let spectrum = theme.surface_style == SurfaceStyle::Spectrum;
         let dark = theme.mode == ThemeMode::Dark;
         let painter = ui.painter();
 
@@ -770,7 +780,7 @@ impl GlassButton {
             (None, GlassButtonVariant::Primary | GlassButtonVariant::Accent) => {
                 Some(theme.palette.accent)
             }
-            (None, GlassButtonVariant::Danger) => Some(Color32::from_rgb(220, 38, 38)),
+            (None, GlassButtonVariant::Danger) if !spectrum => Some(danger_fill(theme)),
             _ => None,
         };
 
@@ -782,7 +792,7 @@ impl GlassButton {
             } else {
                 base
             };
-            if !pressed {
+            if !pressed && !spectrum {
                 drop_shadow(
                     painter,
                     rect,
@@ -795,19 +805,19 @@ impl GlassButton {
                     },
                 );
             }
-            fill(
-                painter,
-                rect,
-                radius,
-                scale_alpha(fill_col, alpha),
-                Color32::TRANSPARENT,
-            );
-            top_highlight(
-                painter,
-                rect,
-                radius,
-                Color32::from_rgba_unmultiplied(255, 255, 255, (46.0 * alpha) as u8),
-            );
+            if spectrum {
+                fill(painter, rect, radius, fill_col, Color32::TRANSPARENT);
+            } else {
+                // Lit from above. The middle, where the label sits, is exactly the fill color,
+                // so its contrast is the one that was checked.
+                crate::painter::paint_gradient_rect(
+                    painter,
+                    rect,
+                    radius.min(rect.height() * 0.5),
+                    shade(fill_col, 0.08),
+                    shade(fill_col, -0.08),
+                );
+            }
             if let Some(tint) = self.custom_tint {
                 contrast_ink(tint)
             } else if self.variant == GlassButtonVariant::Danger {
@@ -815,6 +825,20 @@ impl GlassButton {
             } else {
                 theme.on_accent()
             }
+        } else if self.variant == GlassButtonVariant::Danger {
+            // Spectrum: destructive actions are outlined in the signal color, never filled, so
+            // the one filled button on screen stays the primary action.
+            let danger = theme.palette.danger;
+            let bg_alpha = if pressed {
+                46
+            } else if hovered {
+                31
+            } else {
+                0
+            };
+            let (bg, border) = (with_alpha(danger, bg_alpha), with_alpha(danger, 89));
+            fill(painter, rect, radius, bg, border);
+            danger
         } else if self.variant == GlassButtonVariant::Ghost {
             let bg = if pressed || self.selected {
                 theme.neutrals.selected
@@ -833,6 +857,14 @@ impl GlassButton {
             let (base, border) = control_colors(theme);
             let bg = if self.selected {
                 theme.neutrals.control_on
+            } else if spectrum {
+                if pressed {
+                    theme.neutrals.selected
+                } else if hovered {
+                    theme.neutrals.hover
+                } else {
+                    base
+                }
             } else if pressed {
                 crate::tokens::blend_colors(base, theme.palette.text_primary, 0.02)
             } else if hovered {
@@ -853,17 +885,11 @@ impl GlassButton {
                     },
                 );
             }
-            fill(
-                painter,
-                rect,
-                radius,
-                scale_alpha(bg, alpha),
-                scale_alpha(border, alpha),
-            );
+            fill(painter, rect, radius, bg, border);
             theme.palette.text_primary
         };
 
-        let ink = scale_alpha(text_color, alpha);
+        let ink = text_color;
         let text_pos = pos2(
             rect.center().x + icon_slot * 0.5 - galley.size().x * 0.5,
             rect.center().y - galley.size().y * 0.5 + if pressed { 0.5 } else { 0.0 },
@@ -878,8 +904,21 @@ impl GlassButton {
             ink,
         );
         painter.galley(text_pos, galley, ink);
+        crate::focus::paint_focus_ring(ui, &response, rect, radius);
         response
     }
+}
+
+/// Solid destructive fill: the theme's danger color, deepened just enough to carry white text.
+fn danger_fill(theme: &PrismTheme) -> Color32 {
+    let mut fill = theme.palette.danger;
+    for _ in 0..12 {
+        if crate::tokens::contrast_ratio(fill, Color32::WHITE) >= 4.6 {
+            break;
+        }
+        fill = crate::tokens::blend_colors(fill, Color32::from_rgb(176, 16, 24), 0.18);
+    }
+    fill
 }
 
 #[cfg(test)]
@@ -912,6 +951,18 @@ mod tests {
         let (_, _, _, text_col) =
             resolve_button_colors(&theme, GlassButtonVariant::Danger, false, false, false);
         assert_eq!(text_col, Color32::WHITE);
+    }
+
+    #[test]
+    fn danger_fill_follows_the_theme_and_carries_white_text() {
+        for preset in crate::PrismPreset::ALL {
+            let theme = preset.into_theme();
+            let ratio = crate::contrast_ratio(danger_fill(&theme), Color32::WHITE);
+            assert!(ratio >= 4.5, "{preset:?}: {ratio:.2}");
+        }
+        let mut custom = PrismTheme::prism_light();
+        custom.palette.danger = Color32::from_rgb(140, 20, 60);
+        assert_eq!(danger_fill(&custom), Color32::from_rgb(140, 20, 60));
     }
 
     #[test]

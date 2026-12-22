@@ -12,13 +12,18 @@ use egui::{
     Widget, WidgetInfo, pos2, vec2,
 };
 
-use super::prism_paint::with_alpha;
+use super::prism_paint::{elided, with_alpha};
 use crate::icons::Icon;
-use crate::theme::{PrismTheme, ThemeMode};
+use crate::theme::{PrismTheme, SurfaceStyle, ThemeMode};
 use crate::typography::{FontWeight, prism_font, prism_numeric_font};
 
 /// Selection overlay used by list rows: a light accent tint that works on solid and glass.
+///
+/// Spectrum selects with an ink step instead: color there is reserved for signals.
 pub(crate) fn selection_tint(theme: &PrismTheme) -> Color32 {
+    if theme.surface_style == SurfaceStyle::Spectrum {
+        return theme.neutrals.selected;
+    }
     let alpha = if theme.mode == ThemeMode::Dark {
         34
     } else {
@@ -27,7 +32,7 @@ pub(crate) fn selection_tint(theme: &PrismTheme) -> Color32 {
     with_alpha(theme.palette.accent, alpha)
 }
 
-fn row_radius(theme: &PrismTheme) -> f32 {
+pub(crate) fn row_radius(theme: &PrismTheme) -> f32 {
     (theme.radius.md * theme.radius_scale).clamp(4.0, 12.0)
 }
 
@@ -76,7 +81,7 @@ impl Default for GlassListRow {
 }
 
 impl GlassListRow {
-    /// Creates an empty row (36 pt tall, 48 pt with a subtitle).
+    /// Creates an empty row (36 pt tall, 48 pt with a subtitle, scaled by the theme's density).
     pub fn new() -> Self {
         Self {
             selected: false,
@@ -133,15 +138,18 @@ impl GlassListRow {
         self
     }
 
-    fn resolved_height(&self) -> f32 {
-        self.height
-            .unwrap_or(if self.subtitle.is_some() { 48.0 } else { 36.0 })
+    fn resolved_height(&self, theme: &PrismTheme) -> f32 {
+        self.height.unwrap_or_else(|| {
+            theme
+                .density
+                .height(if self.subtitle.is_some() { 48.0 } else { 36.0 })
+        })
     }
 
     /// Allocates and paints the row background, returning its rect and response.
     fn paint_background(&self, ui: &mut Ui, theme: &PrismTheme) -> (Rect, Response) {
         let enabled = ui.is_enabled();
-        let height = self.resolved_height();
+        let height = self.resolved_height(theme);
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         let label = self.title.clone().unwrap_or_default();
@@ -156,7 +164,9 @@ impl GlassListRow {
             let cr = CornerRadius::same(radius.round() as u8);
             if self.selected {
                 ui.painter().rect_filled(rect, cr, selection_tint(theme));
-                if !self.hide_marker {
+                // Spectrum has no colored marker unless one is asked for.
+                let wanted = self.marker.is_some() || theme.surface_style != SurfaceStyle::Spectrum;
+                if !self.hide_marker && wanted {
                     let color = self.marker.unwrap_or(theme.palette.accent);
                     let inset = (rect.height() * 0.22).clamp(5.0, 10.0);
                     let bar = Rect::from_min_size(
@@ -168,6 +178,7 @@ impl GlassListRow {
             } else if enabled && response.hovered() {
                 ui.painter().rect_filled(rect, cr, theme.neutrals.hover);
             }
+            crate::focus::paint_focus_ring_inside(ui, &response, rect, radius);
         }
         (rect, response)
     }
@@ -226,21 +237,22 @@ impl Widget for GlassListRow {
         let max_w = (right - x).max(0.0);
 
         if max_w > 1.0 {
-            let wrap_w = max_w.max(24.0);
             let title = self.title.as_ref().map(|t| {
-                painter.layout(
+                elided(
+                    painter,
                     t.clone(),
                     prism_font(ctx, 13.0, FontWeight::Medium),
                     theme.palette.text_primary,
-                    wrap_w,
+                    max_w,
                 )
             });
             let subtitle = self.subtitle.as_ref().map(|t| {
-                painter.layout(
+                elided(
+                    painter,
                     t.clone(),
                     prism_font(ctx, 11.5, FontWeight::Regular),
                     theme.palette.text_muted,
-                    wrap_w,
+                    max_w,
                 )
             });
             let title_h = title.as_ref().map_or(0.0, |g| g.size().y);
@@ -345,7 +357,10 @@ impl Widget for GlassChip {
             (None, Some(true)) => theme.palette.accent,
             _ => theme.palette.text_secondary,
         };
-        let text = if self.uppercase {
+        // Spectrum never shouts: labels keep their case and hairlines replace tints.
+        let spectrum = theme.surface_style == SurfaceStyle::Spectrum;
+        let uppercase = self.uppercase && !spectrum;
+        let text = if uppercase {
             self.text.to_uppercase()
         } else {
             self.text.clone()
@@ -357,17 +372,21 @@ impl Widget for GlassChip {
             TextFormat {
                 font_id: prism_font(
                     ui.ctx(),
-                    if self.uppercase { 9.5 } else { 11.0 },
-                    FontWeight::Semibold,
+                    if uppercase { 9.5 } else { 11.0 },
+                    if spectrum {
+                        FontWeight::Medium
+                    } else {
+                        FontWeight::Semibold
+                    },
                 ),
                 color,
-                extra_letter_spacing: if self.uppercase { 0.4 } else { 0.0 },
+                extra_letter_spacing: if uppercase { 0.4 } else { 0.0 },
                 ..Default::default()
             },
         );
         let galley = ui.painter().layout_job(job);
         let icon_w = if self.icon.is_some() { 14.0 } else { 0.0 };
-        let height = if self.uppercase { 18.0 } else { 20.0 };
+        let height = if uppercase { 18.0 } else { 20.0 };
         let size = vec2(galley.size().x + icon_w + 12.0, height);
         let sense = if self.selected.is_some() {
             Sense::click()
@@ -394,8 +413,24 @@ impl Widget for GlassChip {
                 alpha = alpha.saturating_add(14);
             }
             let cr = CornerRadius::same(5);
-            ui.painter().rect_filled(rect, cr, with_alpha(color, alpha));
-            if self.selected == Some(true) {
+            crate::focus::paint_focus_ring(ui, &response, rect, 5.0);
+            if spectrum {
+                let bg = match self.selected {
+                    Some(true) => theme.neutrals.selected,
+                    Some(false) if enabled && response.hovered() => theme.neutrals.hover,
+                    _ => Color32::TRANSPARENT,
+                };
+                ui.painter().rect_filled(rect, cr, bg);
+                ui.painter().rect_stroke(
+                    rect,
+                    cr,
+                    Stroke::new(1.0, theme.neutrals.border_strong),
+                    StrokeKind::Inside,
+                );
+            } else {
+                ui.painter().rect_filled(rect, cr, with_alpha(color, alpha));
+            }
+            if !spectrum && self.selected == Some(true) {
                 ui.painter().rect_stroke(
                     rect,
                     cr,
@@ -461,7 +496,11 @@ impl Widget for GlassKbd {
     fn ui(self, ui: &mut Ui) -> Response {
         let theme = PrismTheme::from_ctx(ui.ctx());
         let enabled = ui.is_enabled();
-        let font = prism_font(ui.ctx(), 10.5, FontWeight::Medium);
+        let font = if theme.surface_style == SurfaceStyle::Spectrum {
+            prism_numeric_font(ui.ctx(), 10.5, FontWeight::Medium)
+        } else {
+            prism_font(ui.ctx(), 10.5, FontWeight::Medium)
+        };
         let color = theme.palette.text_secondary;
         let galleys: Vec<_> = self
             .keys
@@ -627,8 +666,18 @@ impl Widget for GlassEmptyState {
 
 /// Builds the uppercase, letter-spaced "eyebrow" label used by [`SectionHeader`] (Inter
 /// Semibold 10.5 pt, tracking +0.7) so you can reuse it in custom layouts.
+///
+/// Under the Spectrum presets it is a quiet sentence-case label instead (Medium 11.5 pt).
 pub fn eyebrow_text(ctx: &egui::Context, text: &str, color: Color32) -> LayoutJob {
     let mut job = LayoutJob::default();
+    if PrismTheme::from_ctx(ctx).surface_style == SurfaceStyle::Spectrum {
+        job.append(
+            text,
+            0.0,
+            TextFormat::simple(prism_font(ctx, 11.5, FontWeight::Medium), color),
+        );
+        return job;
+    }
     job.append(
         &text.to_uppercase(),
         0.0,
@@ -691,7 +740,8 @@ impl SectionHeader {
     ) -> egui::InnerResponse<R> {
         let theme = PrismTheme::from_ctx(ui.ctx());
         let response = ui.horizontal(|ui| {
-            ui.set_min_height(26.0);
+            // As tall as a button, so the title and the actions share one center line.
+            ui.set_min_height(theme.density.height(32.0));
             self.paint_title(ui, &theme);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -734,7 +784,7 @@ mod tests {
 
     #[test]
     fn kit_components_render_in_every_preset() {
-        for preset in PrismPreset::PRISM.into_iter().chain(PrismPreset::CLASSIC) {
+        for preset in PrismPreset::ALL {
             let ctx = egui::Context::default();
             preset.into_theme().apply(&ctx);
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {

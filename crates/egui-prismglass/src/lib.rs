@@ -1,7 +1,10 @@
 //! # egui-prismglass
 //!
-//! A modern design system and widget kit for [`egui`]: Inter typography, a 12-step neutral
-//! ramp, one accent, hairline borders, and frosted glass with opt-in **real GPU backdrop blur**.
+//! A design system and widget kit for [`egui`]: design tokens, themes, typography, motion, and
+//! 30+ accessible components, with opt-in **real GPU backdrop blur**.
+//!
+//! The [design guide](https://github.com/kayoinreality/egui-prismglass/blob/main/docs/DESIGN.md)
+//! explains the principles, the tokens, and when to use which component.
 //!
 //! ## Presets
 //!
@@ -9,6 +12,9 @@
 //!   [`SurfaceStyle::Layered`] material (solid content, glass only on floating layers);
 //!   [`PrismTheme::prism_glass_dark`], [`PrismTheme::prism_glass_light`] use
 //!   [`SurfaceStyle::Frosted`] (every container is glass).
+//! - **Spectrum**: [`PrismTheme::spectrum_dark`], [`PrismTheme::spectrum_light`] use the
+//!   [`SurfaceStyle::Spectrum`] material (opaque ink on black or white; color only as a signal,
+//!   see [`spectrum`]). Turn on the `geist` feature for its typeface.
 //! - **Classic** (v0.2, unchanged): 3D Liquid Glass ([`PrismTheme::frost`], [`PrismTheme::onyx`],
 //!   [`PrismTheme::glacial`]) and Neumorphic ([`PrismTheme::minimal_light`],
 //!   [`PrismTheme::minimal_dark`]).
@@ -54,7 +60,71 @@
 //! }
 //! ```
 //!
-//! ## Inputs, overlays and icons (v0.4)
+//! ## Components
+//!
+//! - **Containers**: [`GlassCard`], [`GlassPanel`], [`GlassSidebar`], [`GlassGroup`]
+//! - **Actions**: [`GlassButton`], [`GlassMenu`], [`CommandPalette`]
+//! - **Choice**: [`GlassTabs`], [`GlassSegmented`], [`GlassSelect`], [`GlassChoiceCard`],
+//!   [`GlassToggle`], [`GlassCheckbox`]
+//! - **Input**: [`GlassTextField`], [`GlassNumberField`], [`GlassSlider`]
+//! - **Data**: [`GlassTable`], [`GlassListRow`], [`GlassBadge`], [`GlassChip`],
+//!   [`GlassProgress`], [`GlassEmptyState`]
+//! - **Feedback**: [`GlassBanner`], [`GlassToasts`], [`GlassModal`], [`GlassPopover`],
+//!   [`GlassTooltip`]
+//! - **Live and audio**: [`LivePill`], [`LiveBeam`], [`SpectrumButton`], [`GlassMeter`],
+//!   [`GlassFader`]
+//!
+//! All of them follow the theme's [`Density`] and [`MotionTokens`] (including reduced motion).
+//!
+//! ## Settings, data and commands
+//!
+//! ```no_run
+//! use egui_prismglass::{
+//!     CommandPalette, GlassGroup, GlassSelect, GlassTable, GlassTabs, GlassToggle, Icon,
+//!     PaletteCommand, TableColumn,
+//! };
+//!
+//! struct App { tab: usize, encoder: usize, replay: bool, row: Option<usize>, palette: CommandPalette }
+//!
+//! fn ui(app: &mut App, ui: &mut egui::Ui, files: &[(String, u64)]) {
+//!     ui.add(GlassTabs::new(&mut app.tab, &["Output", "Files"]));
+//!
+//!     GlassGroup::new().title("Video").show(ui, |rows| {
+//!         rows.row("Encoder", |ui| {
+//!             ui.add(GlassSelect::new("encoder", &mut app.encoder, &["NVENC", "x264"]).width(140.0))
+//!         });
+//!         rows.row_with("Replay buffer", "Keeps the last 30 s.", |ui| {
+//!             ui.add(GlassToggle::new(&mut app.replay))
+//!         });
+//!     });
+//!
+//!     let table = GlassTable::new("files")
+//!         .column(TableColumn::new("Name").flex(2.0))
+//!         .column(TableColumn::new("MB").width(80.0).right())
+//!         .selected(app.row)
+//!         .show(ui, files.len(), |row| {
+//!             let (name, bytes) = &files[row.index()];
+//!             row.text(name);
+//!             row.number((bytes / 1_000_000).to_string());
+//!         });
+//!     app.row = table.clicked.or(app.row);
+//!
+//!     if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+//!         app.palette.toggle();
+//!     }
+//!     let commands = [
+//!         PaletteCommand::new("Toggle replay buffer").group("Video").icon(Icon::Clock),
+//!         PaletteCommand::new("Show files").group("Navigate").shortcut(["Ctrl", "2"]),
+//!     ];
+//!     match app.palette.show(ui.ctx(), &commands) {
+//!         Some(0) => app.replay = !app.replay,
+//!         Some(1) => app.tab = 1,
+//!         _ => {}
+//!     }
+//! }
+//! ```
+//!
+//! ## Inputs, overlays and icons
 //!
 //! [`GlassTextField`], [`GlassMenu`] / [`GlassPopover`] (on [`egui::Popup`]), [`GlassModal`]
 //! (on [`egui::Modal`]), [`GlassToasts`], the shared [`Icon`] set and kit components such as
@@ -109,41 +179,58 @@ pub mod blur;
 pub mod blur_glow;
 #[cfg(feature = "blur-wgpu")]
 pub mod blur_wgpu;
+pub mod focus;
 pub mod icons;
 pub mod painter;
 mod prism;
+pub mod spectrum;
 pub mod theme;
 pub mod tokens;
 pub mod typography;
 pub mod widgets;
 
 pub use anim::{
-    Easing, PrismAnimExt, SpringConfig, SpringState, animate_hover, animate_pulse, animate_shimmer,
-    animate_spring, animate_tween,
+    Easing, PrismAnimExt, SpringConfig, SpringState, animate_hover, animate_loop, animate_presence,
+    animate_pulse, animate_shimmer, animate_spring, animate_tween, reduced_motion,
 };
 pub use blur::{
     BackdropBlurProvider, BackdropRequest, BlurCapability, FallbackBlurProvider, blur_provider,
     clear_blur_provider, effective_blur_capability, set_blur_provider,
 };
+pub use focus::{focus_visible, paint_focus_ring, paint_focus_ring_inside};
 pub use icons::{GlassIcon, Icon, paint_icon};
 pub use painter::{
     glass_bevel_and_shadow_shapes, glass_surface_shapes, glass_surface_shapes_with_ctx,
-    paint_glass_surface, paint_glass_surface_ui, paint_prism_backdrop, paint_prism_backdrop_ui,
-    paint_radial_glow_orb,
+    paint_dock_edge, paint_glass_surface, paint_glass_surface_ui, paint_gradient_rect,
+    paint_prism_backdrop, paint_prism_backdrop_ui, paint_radial_glow_orb,
 };
+pub use spectrum::{SpectrumTokens, paint_spectrum_rect, paint_spectrum_stroke};
 pub use theme::{PrismPreset, PrismTheme, SurfaceStyle, ThemeMode};
 pub use tokens::{
-    AccentPalette, BackdropScene, GlassElevation, GlassSurfaceTokens, PrismNeutrals, PrismPalette,
-    RadiusTokens, SpacingTokens,
+    AccentPalette, BackdropScene, Density, DockSide, EdgeStyle, GlassElevation, GlassSurfaceTokens,
+    MotionTokens, PrismNeutrals, PrismPalette, RadiusTokens, SpacingTokens, contrast_ratio,
+    readable_ink,
 };
-pub use typography::{FontWeight, fonts_installed, install_fonts, prism_font, prism_numeric_font};
+pub use typography::{
+    FontWeight, Typeface, fonts_installed, install_fonts, prism_font, prism_mono_font,
+    prism_numeric_font,
+};
 pub use widgets::{
-    BadgeVariant, ButtonIcon, GlassBadge, GlassButton, GlassButtonVariant, GlassCard,
-    GlassCheckbox, GlassChip, GlassEmptyState, GlassKbd, GlassListRow, GlassMenu, GlassModal,
-    GlassModalResponse, GlassPanel, GlassPopover, GlassProgress, GlassSegmented, GlassSidebar,
-    GlassSlider, GlassTextField, GlassToasts, GlassToggle, MenuItem, SectionHeader, SidebarIcon,
-    SidebarItem, Toast, ToastAnchor, ToastId, ToastVariant, eyebrow_text,
+    BadgeVariant, ButtonIcon, CommandPalette, GlassBadge, GlassBanner, GlassBannerResponse,
+    GlassButton, GlassButtonVariant, GlassCard, GlassCheckbox, GlassChip, GlassChoiceCard,
+    GlassEmptyState, GlassFader, GlassGroup, GlassKbd, GlassListRow, GlassMenu, GlassMeter,
+    GlassModal, GlassModalResponse, GlassNumberField, GlassPanel, GlassPopover, GlassProgress,
+    GlassSegmented, GlassSelect, GlassSidebar, GlassSlider, GlassTable, GlassTabs, GlassTextField,
+    GlassToasts, GlassToggle, GlassTooltip, GroupRows, LiveBeam, LivePill, LiveState,
+    METER_FLOOR_DB, MenuItem, MeterBallistics, PaletteCommand, SectionHeader, SidebarIcon,
+    SidebarItem, SpectrumButton, TableColumn, TableResponse, TableRow, TableSort, Toast,
+    ToastAnchor, ToastId, ToastVariant, db_to_fraction, eyebrow_text, fuzzy_match,
 };
+
+/// Compiles the examples of the design guide.
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/DESIGN.md")]
+struct DesignGuide;
 
 /// Ergonomic extension methods on [`egui::Context`] for managing [`PrismTheme`] and GPU blur backends.
 pub trait PrismContextExt {

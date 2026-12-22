@@ -7,6 +7,7 @@
 #![allow(missing_docs)]
 
 pub mod components;
+pub mod console;
 pub mod studio;
 pub use studio::{StudioApp, StudioPage};
 
@@ -64,7 +65,7 @@ impl DemoApp {
             animate_orbs: false,
             prompt_input: "Synthesize adaptive liquid-glass tokens for high-DPI desktop apps"
                 .to_owned(),
-            last_action: "PrismGlass v0.4.1 — Prism Design Language, v0.4 Kit & GPU Liquid Glass"
+            last_action: "PrismGlass v0.5.0 — Prism & Spectrum Design Languages, Component Kit & GPU Liquid Glass"
                 .to_owned(),
             demo_slider_a: 22.0,
             demo_slider_b: 0.35,
@@ -152,7 +153,7 @@ impl DemoApp {
                             .color(self.theme.palette.text_primary),
                     );
                     ui.label(
-                        RichText::new("Design Kit  v0.4")
+                        RichText::new("Design Kit  v0.5")
                             .size(11.0)
                             .color(self.theme.palette.text_muted),
                     );

@@ -33,6 +33,7 @@ pub struct GlassCard {
     min_height: Option<f32>,
     translucent_overlay: bool,
     id_salt: Option<IdSalt>,
+    accessible_label: Option<String>,
 }
 
 impl Default for GlassCard {
@@ -56,6 +57,7 @@ impl GlassCard {
             min_height: None,
             translucent_overlay: false,
             id_salt: None,
+            accessible_label: None,
         }
     }
 
@@ -96,8 +98,16 @@ impl GlassCard {
     }
 
     /// Enables interactive hover/click feedback on the card surface.
+    ///
+    /// Give such a card an [`GlassCard::accessible_label`]: it acts as a button.
     pub fn interactive(mut self, interactive: bool) -> Self {
         self.interactive = interactive;
+        self
+    }
+
+    /// What a screen reader calls this card when it is [`GlassCard::interactive`].
+    pub fn accessible_label(mut self, label: impl Into<String>) -> Self {
+        self.accessible_label = Some(label.into());
         self
     }
 
@@ -236,6 +246,14 @@ impl GlassCard {
             self.translucent_overlay,
         );
         ui.painter().set(bg_idx, Shape::Vec(shapes));
+        if self.interactive {
+            if let Some(label) = &self.accessible_label {
+                response
+                    .widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+            }
+            let radius = effective_tokens.corner_radius;
+            crate::focus::paint_focus_ring(ui, &response, effective_rect, radius);
+        }
 
         InnerResponse::new(prepared.inner, response)
     }

@@ -5,9 +5,9 @@ use egui::{
     Stroke, Ui, pos2, vec2,
 };
 
-use crate::painter::paint_glass_gradient_fill;
+use crate::painter::{paint_dock_edge, paint_glass_gradient_fill};
 use crate::theme::{PrismTheme, SurfaceStyle, ThemeMode};
-use crate::tokens::scale_alpha;
+use crate::tokens::{DockSide, scale_alpha};
 
 /// A floating frosted-glass navigation sidebar container.
 ///
@@ -19,6 +19,7 @@ pub struct GlassSidebar {
     padding: Option<Margin>,
     corner_radius: Option<f32>,
     translucent_overlay: bool,
+    docked: Option<DockSide>,
 }
 
 impl Default for GlassSidebar {
@@ -35,6 +36,7 @@ impl GlassSidebar {
             padding: None,
             corner_radius: None,
             translucent_overlay: false,
+            docked: None,
         }
     }
 
@@ -56,6 +58,13 @@ impl GlassSidebar {
         self
     }
 
+    /// Attaches the surface to a window edge: square corners, no shadow, and a single hairline
+    /// on the inner side, instead of a floating card with a full border.
+    pub fn docked(mut self, side: DockSide) -> Self {
+        self.docked = Some(side);
+        self
+    }
+
     /// Renders this sidebar as a real GPU alpha-blended translucent overlay over live `egui` content.
     pub fn translucent_overlay(mut self, enabled: bool) -> Self {
         self.translucent_overlay = enabled;
@@ -68,6 +77,9 @@ impl GlassSidebar {
         let mut tokens = theme.sidebar_surface();
         if let Some(r) = self.corner_radius {
             tokens = tokens.with_corner_radius(r);
+        }
+        if self.docked.is_some() {
+            tokens = tokens.docked();
         }
 
         let padding = self
@@ -104,6 +116,9 @@ impl GlassSidebar {
             self.translucent_overlay,
         );
         ui.painter().set(bg_idx, Shape::Vec(shapes));
+        if let Some(side) = self.docked {
+            paint_dock_edge(ui.painter(), rect, side, theme.neutrals.border);
+        }
 
         prepared
     }
@@ -231,11 +246,13 @@ impl<'a> SidebarItem<'a> {
                         Color32::from_rgba_unmultiplied(255, 255, 255, 36),
                         Color32::from_rgba_unmultiplied(255, 255, 255, 14),
                     ),
-                    (SurfaceStyle::Layered | SurfaceStyle::Frosted, _) => (
-                        theme.neutrals.selected,
-                        Color32::TRANSPARENT,
-                        Color32::TRANSPARENT,
-                    ),
+                    (SurfaceStyle::Layered | SurfaceStyle::Frosted | SurfaceStyle::Spectrum, _) => {
+                        (
+                            theme.neutrals.selected,
+                            Color32::TRANSPARENT,
+                            Color32::TRANSPARENT,
+                        )
+                    }
                     (SurfaceStyle::Glass, ThemeMode::Light) => (
                         Color32::from_rgba_unmultiplied(255, 255, 255, 215),
                         Color32::from_rgba_unmultiplied(18, 19, 23, 20),
@@ -352,14 +369,15 @@ impl<'a> SidebarItem<'a> {
 }
 
 impl SidebarItem<'_> {
-    /// Prism-style navigation row: 32pt tall, neutral selection fill, Inter Medium label and a
+    /// Prism-style navigation row: 32pt tall, neutral selection fill, medium-weight label and a
     /// plain trailing count instead of a pill.
     fn prism_show(self, ui: &mut Ui, theme: &PrismTheme) -> Response {
         use crate::typography::{FontWeight, prism_font, prism_numeric_font};
 
         let enabled = ui.is_enabled();
         let width = ui.available_width();
-        let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(width, theme.density.height(32.0)), Sense::click());
         if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -418,18 +436,18 @@ impl SidebarItem<'_> {
             .as_ref()
             .map_or(rect.max.x - 10.0, |g| rect.max.x - 10.0 - g.size().x - 6.0)
             .max(label_left);
-        painter
-            .with_clip_rect(egui::Rect::from_x_y_ranges(
-                label_left..=label_right,
-                rect.y_range(),
-            ))
-            .text(
-                pos2(label_left, rect.center().y),
-                Align2::LEFT_CENTER,
-                self.label,
-                prism_font(ui.ctx(), 13.0, FontWeight::Medium),
-                color,
-            );
+        let label = super::prism_paint::elided(
+            painter,
+            self.label,
+            prism_font(ui.ctx(), 13.0, FontWeight::Medium),
+            color,
+            label_right - label_left,
+        );
+        painter.galley(
+            pos2(label_left, rect.center().y - label.size().y * 0.5),
+            label,
+            color,
+        );
         if let Some(galley) = badge_galley {
             painter.galley(
                 pos2(
@@ -440,6 +458,7 @@ impl SidebarItem<'_> {
                 theme.palette.text_secondary,
             );
         }
+        crate::focus::paint_focus_ring_inside(ui, &response, rect, radius);
         response
     }
 }

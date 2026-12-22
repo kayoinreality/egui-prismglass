@@ -26,7 +26,7 @@ struct GlassCardUniforms {
     specular_top: vec4<f32>,
     specular_accent: vec4<f32>,
     inner_glow: vec4<f32>,
-    // flags: (is_dark, target_is_srgb, pad, pad)
+    // flags: (is_dark, target_is_srgb, translucent_overlay, hairline_edge)
     flags: vec4<u32>,
 };
 
@@ -216,7 +216,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // via hardware ALPHA_BLENDING so underlying video stages/widgets shine through cleanly
         // while denser floating themes (such as light-mode modals/menus) preserve legibility.
         color = body_tint.rgb;
-        surface_alpha = clamp(body_tint.a * 1.35, 0.20, 0.82);
+        // Flat glass carries menus and dialogs over live text, so its film may get almost opaque;
+        // the beveled lens always keeps some of what is behind it.
+        let max_film = select(0.82, 0.985, card.flags.w == 1u);
+        surface_alpha = clamp(body_tint.a * 1.35, 0.20, max_film);
     } else if card.flags.x == 1u {
         // Dark mode glass: preserve vibrant backdrop light while keeping interior contrast crisp for white text.
         let transmitted = vibrant * hue_filter;
@@ -267,43 +270,61 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         color = mix(color, card.border.rgb, border_a);
     }
 
-    // Signature Apple Liquid Glass dual-arc specular rim strictly confined to the outer 2.2px edge!
-    let spec_rim = 1.0 - smoothstep(0.0, border_w * 2.1, edge_dist);
-    let top_left_arc = pow(key_dot, 2.2);
-    let bottom_right_arc = pow(opp_dot, 2.6) * 0.72;
-    let combined_arc = clamp(top_left_arc + bottom_right_arc, 0.0, 1.0);
-    let spec_alpha = clamp(spec_rim * combined_arc * card.specular_top.a * 1.35, 0.0, 0.96);
-    if card.flags.z == 1u {
-        let out_a = spec_alpha + surface_alpha * (1.0 - spec_alpha);
-        color = (card.specular_top.rgb * spec_alpha + color * surface_alpha * (1.0 - spec_alpha)) / max(out_a, 1e-4);
-        surface_alpha = out_a;
-    } else {
-        color = mix(color, card.specular_top.rgb, spec_alpha);
-    }
-
-    // Subtle soft Fresnel glow hugging ONLY the outer 5px curved bevel (never touches center text!).
-    let bevel_halo = exp(-pow((edge_dist - border_w * 1.6) / (border_w * 2.8), 2.0));
-    let halo_strength = (top_left_arc * 0.85 + bottom_right_arc * 0.65) * card.inner_glow.a;
-    let halo_a = clamp(bevel_halo * halo_strength * 0.9, 0.0, 0.55);
-    if card.flags.z == 1u {
-        let out_a = halo_a + surface_alpha * (1.0 - halo_a);
-        color = (card.inner_glow.rgb * halo_a + color * surface_alpha * (1.0 - halo_a)) / max(out_a, 1e-4);
-        surface_alpha = out_a;
-    } else {
-        color = mix(color, card.inner_glow.rgb, halo_a);
-    }
-
-    // Prismatic edge accent sheen grazing the corner curvature.
-    if prism_k > 0.01 {
-        let prism_arc = pow(max(dot(normal, normalize(vec2<f32>(-0.74, -0.67))), 0.0), 3.2)
-            + pow(max(dot(normal, normalize(vec2<f32>(0.74, 0.67))), 0.0), 3.6) * 0.55;
-        let prism_alpha = clamp(spec_rim * prism_arc * card.specular_accent.a * prism_k, 0.0, 0.72);
+    if card.flags.w == 1u {
+        // Flat hairline edge: one device-independent pixel of light just below the top border,
+        // nothing on the other sides, so square docked regions never look beveled.
+        let from_top = in.local_px.y + half_size.y;
+        let band = step(border_w, from_top) * (1.0 - step(border_w + ppp, from_top));
+        // Fade out where the silhouette starts to curve into the corners.
+        let from_side = half_size.x - abs(in.local_px.x);
+        let fade = smoothstep(radius * 0.35, max(radius, 1.0), from_side);
+        let hi_a = clamp(band * fade * card.inner_glow.a, 0.0, 1.0);
         if card.flags.z == 1u {
-            let out_a = prism_alpha + surface_alpha * (1.0 - prism_alpha);
-            color = (card.specular_accent.rgb * prism_alpha + color * surface_alpha * (1.0 - prism_alpha)) / max(out_a, 1e-4);
+            let out_a = hi_a + surface_alpha * (1.0 - hi_a);
+            color = (card.inner_glow.rgb * hi_a + color * surface_alpha * (1.0 - hi_a)) / max(out_a, 1e-4);
             surface_alpha = out_a;
         } else {
-            color = mix(color, card.specular_accent.rgb, prism_alpha);
+            color = mix(color, card.inner_glow.rgb, hi_a);
+        }
+    } else {
+        // Signature Apple Liquid Glass dual-arc specular rim strictly confined to the outer 2.2px edge!
+        let spec_rim = 1.0 - smoothstep(0.0, border_w * 2.1, edge_dist);
+        let top_left_arc = pow(key_dot, 2.2);
+        let bottom_right_arc = pow(opp_dot, 2.6) * 0.72;
+        let combined_arc = clamp(top_left_arc + bottom_right_arc, 0.0, 1.0);
+        let spec_alpha = clamp(spec_rim * combined_arc * card.specular_top.a * 1.35, 0.0, 0.96);
+        if card.flags.z == 1u {
+            let out_a = spec_alpha + surface_alpha * (1.0 - spec_alpha);
+            color = (card.specular_top.rgb * spec_alpha + color * surface_alpha * (1.0 - spec_alpha)) / max(out_a, 1e-4);
+            surface_alpha = out_a;
+        } else {
+            color = mix(color, card.specular_top.rgb, spec_alpha);
+        }
+
+        // Subtle soft Fresnel glow hugging ONLY the outer 5px curved bevel (never touches center text!).
+        let bevel_halo = exp(-pow((edge_dist - border_w * 1.6) / (border_w * 2.8), 2.0));
+        let halo_strength = (top_left_arc * 0.85 + bottom_right_arc * 0.65) * card.inner_glow.a;
+        let halo_a = clamp(bevel_halo * halo_strength * 0.9, 0.0, 0.55);
+        if card.flags.z == 1u {
+            let out_a = halo_a + surface_alpha * (1.0 - halo_a);
+            color = (card.inner_glow.rgb * halo_a + color * surface_alpha * (1.0 - halo_a)) / max(out_a, 1e-4);
+            surface_alpha = out_a;
+        } else {
+            color = mix(color, card.inner_glow.rgb, halo_a);
+        }
+
+        // Prismatic edge accent sheen grazing the corner curvature.
+        if prism_k > 0.01 {
+            let prism_arc = pow(max(dot(normal, normalize(vec2<f32>(-0.74, -0.67))), 0.0), 3.2)
+                + pow(max(dot(normal, normalize(vec2<f32>(0.74, 0.67))), 0.0), 3.6) * 0.55;
+            let prism_alpha = clamp(spec_rim * prism_arc * card.specular_accent.a * prism_k, 0.0, 0.72);
+            if card.flags.z == 1u {
+                let out_a = prism_alpha + surface_alpha * (1.0 - prism_alpha);
+                color = (card.specular_accent.rgb * prism_alpha + color * surface_alpha * (1.0 - prism_alpha)) / max(out_a, 1e-4);
+                surface_alpha = out_a;
+            } else {
+                color = mix(color, card.specular_accent.rgb, prism_alpha);
+            }
         }
     }
 

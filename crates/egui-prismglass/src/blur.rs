@@ -11,8 +11,8 @@ use std::sync::Arc;
 
 use egui::{Color32, Context, Id, Rect, Shadow, Shape, Ui};
 
-use crate::theme::{PrismTheme, SurfaceStyle, ThemeMode};
-use crate::tokens::GlassSurfaceTokens;
+use crate::theme::{PrismTheme, ThemeMode};
+use crate::tokens::{EdgeStyle, GlassSurfaceTokens};
 
 const BLUR_PROVIDER_STORAGE_ID: &str = "egui_prismglass_blur_provider";
 
@@ -63,6 +63,8 @@ pub struct BackdropRequest {
     /// `egui` content (such as video viewports, 3D stages, or underlying widgets) instead of
     /// replacing background pixels with the cached backdrop texture.
     pub translucent_overlay: bool,
+    /// How the perimeter is lit (3D rim or flat hairline).
+    pub edge: EdgeStyle,
 }
 
 impl BackdropRequest {
@@ -96,6 +98,7 @@ impl BackdropRequest {
             presence: 1.0,
             is_dark: mode == ThemeMode::Dark,
             translucent_overlay: false,
+            edge: resolved.edge,
         }
     }
 
@@ -203,7 +206,7 @@ pub fn blur_provider(ctx: &Context) -> Option<Arc<dyn BackdropBlurProvider>> {
 
 /// Returns the effective [`BlurCapability`] for the current frame (respecting `theme.real_blur_enabled`).
 pub fn effective_blur_capability(ctx: &Context, theme: &PrismTheme) -> BlurCapability {
-    if !theme.real_blur_enabled || theme.surface_style == SurfaceStyle::Minimal {
+    if !theme.real_blur_enabled || !theme.surface_style.uses_backdrop() {
         return BlurCapability::FallbackOnly;
     }
     blur_provider(ctx).map_or(BlurCapability::FallbackOnly, |p| p.capability())

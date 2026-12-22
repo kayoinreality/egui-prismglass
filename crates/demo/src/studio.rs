@@ -1,24 +1,28 @@
 //! **Prism Studio**: the flagship demo of the Prism presets — a realistic render-queue app with
 //! a glass sidebar, flat content, an inspector and a floating glass action bar.
 //!
-//! The sidebar's Appearance controls switch between dark/light, the two materials
-//! ([`SurfaceStyle::Layered`] and [`SurfaceStyle::Frosted`]) and every accent palette. The
-//! classic v0.2 showcase is still one click away.
+//! The sidebar's Appearance controls switch between dark/light, the three materials
+//! ([`SurfaceStyle::Layered`], [`SurfaceStyle::Frosted`] and [`SurfaceStyle::Spectrum`]), every
+//! accent palette, the density and the motion preference. `Ctrl+K` opens the command palette.
+//! The classic v0.2 showcase is still one click away.
 
 use egui::{
-    Align, Align2, Color32, ComboBox, CornerRadius, Layout, Margin, Rect, RichText, ScrollArea,
-    Sense, Stroke, Ui, UiBuilder, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, Layout, Margin, Rect, RichText, ScrollArea, Sense,
+    Stroke, Ui, UiBuilder, pos2, vec2,
 };
 use egui_prismglass::{
-    AccentPalette, FontWeight, GlassButton, GlassCheckbox, GlassElevation, GlassMenu, GlassModal,
-    GlassProgress, GlassSegmented, GlassSidebar, GlassSlider, GlassTextField, GlassToasts,
-    GlassToggle, Icon, MenuItem, PrismContextExt, PrismPreset, PrismTheme, SidebarItem,
-    SurfaceStyle, ThemeMode, Toast, install_fonts, paint_glass_surface_ui, paint_prism_backdrop_ui,
-    paint_radial_glow_orb, painter::paint_glass_gradient_fill, prism_font, prism_numeric_font,
+    AccentPalette, CommandPalette, Density, DockSide, FontWeight, GlassButton, GlassCheckbox,
+    GlassElevation, GlassMenu, GlassModal, GlassPopover, GlassProgress, GlassSegmented,
+    GlassSelect, GlassSidebar, GlassSlider, GlassTextField, GlassToasts, GlassToggle, Icon,
+    MenuItem, PaletteCommand, PrismContextExt, PrismPreset, PrismTheme, SidebarItem, SurfaceStyle,
+    ThemeMode, Toast, install_fonts, paint_dock_edge, paint_focus_ring, paint_glass_surface_ui,
+    paint_gradient_rect, paint_prism_backdrop_ui, paint_radial_glow_orb, prism_font,
+    prism_numeric_font,
 };
 
 use crate::DemoApp;
 use crate::components::ComponentsPage;
+use crate::console::ConsolePage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JobStatus {
@@ -183,8 +187,10 @@ pub enum StudioPage {
     /// The render queue (table, inspector, floating action bar).
     #[default]
     RenderQueue,
-    /// The v0.4 components gallery.
+    /// The components gallery.
     Components,
+    /// A broadcast console: what the Spectrum language was designed for.
+    Console,
 }
 
 /// State of the Prism Studio demo.
@@ -192,6 +198,12 @@ pub enum StudioPage {
 pub struct StudioApp {
     pub page: StudioPage,
     pub components: ComponentsPage,
+    pub console: ConsolePage,
+    pub palette: CommandPalette,
+    pub density: Density,
+    pub reduced_motion: bool,
+    /// Accent to go back to when leaving the monochrome Spectrum material.
+    color_accent: AccentPalette,
     pub toasts: GlassToasts,
     pub confirm_cancel: bool,
     pub sort: usize,
@@ -222,9 +234,9 @@ impl Default for StudioApp {
 const FORMATS: [&str; 3] = ["OpenEXR · 16-bit half", "PNG · 8-bit", "ProRes 4444"];
 
 impl StudioApp {
-    /// Creates the demo with one of the four Prism presets (classic presets fall back to Prism Dark).
+    /// Creates the demo with one of the Prism or Spectrum presets (classic presets fall back to Prism Dark).
     pub fn with_preset(preset: PrismPreset) -> Self {
-        let theme = if PrismPreset::PRISM.contains(&preset) {
+        let theme = if preset.surface_style().is_prism() {
             preset.into_theme()
         } else {
             PrismTheme::prism_dark()
@@ -232,6 +244,11 @@ impl StudioApp {
         Self {
             page: StudioPage::RenderQueue,
             components: ComponentsPage::default(),
+            console: ConsolePage::default(),
+            palette: CommandPalette::new(),
+            density: theme.density,
+            reduced_motion: theme.motion.reduced,
+            color_accent: AccentPalette::Cobalt,
             toasts: GlassToasts::new(),
             confirm_cancel: false,
             sort: 0,
@@ -260,12 +277,98 @@ impl StudioApp {
         self.rebuild_theme();
     }
 
+    /// Switches between dark and light.
+    pub fn set_mode(&mut self, mode: ThemeMode) {
+        self.mode = mode;
+        self.rebuild_theme();
+    }
+
+    /// Switches material. Spectrum starts with its own ink accent; leaving it restores the
+    /// accent that was in use before.
+    pub fn set_material(&mut self, material: SurfaceStyle) {
+        let was = std::mem::replace(&mut self.material, material);
+        match (was, material) {
+            (SurfaceStyle::Spectrum, SurfaceStyle::Spectrum) => {}
+            (_, SurfaceStyle::Spectrum) => {
+                self.color_accent = std::mem::replace(&mut self.accent, AccentPalette::Graphite);
+            }
+            (SurfaceStyle::Spectrum, _) => self.accent = self.color_accent,
+            _ => {}
+        }
+        self.rebuild_theme();
+    }
+
     fn rebuild_theme(&mut self) {
         let real_blur = self.theme.real_blur_enabled;
-        let scene = self.theme.backdrop_scene;
-        self.theme = PrismTheme::prism(self.mode, self.material).with_accent_palette(self.accent);
+        self.theme = PrismTheme::prism(self.mode, self.material)
+            .with_accent_palette(self.accent)
+            .with_density(self.density)
+            .with_reduced_motion(self.reduced_motion);
         self.theme.real_blur_enabled = real_blur;
-        self.theme.backdrop_scene = scene;
+    }
+
+    /// `Ctrl+K`: every action of the app, one search away.
+    fn command_palette(&mut self, ctx: &egui::Context) {
+        const PAGES: [(StudioPage, &str, Icon); 3] = [
+            (StudioPage::RenderQueue, "Render queue", Icon::List),
+            (StudioPage::Console, "Live console", Icon::Broadcast),
+            (StudioPage::Components, "Components", Icon::Widgets),
+        ];
+        const MATERIALS: [(SurfaceStyle, &str); 3] = [
+            (SurfaceStyle::Layered, "Layered"),
+            (SurfaceStyle::Frosted, "All glass"),
+            (SurfaceStyle::Spectrum, "Spectrum"),
+        ];
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+            self.palette.toggle();
+        }
+        if !self.palette.is_open() {
+            return;
+        }
+        let mut commands: Vec<_> = PAGES
+            .iter()
+            .map(|(_, name, icon)| {
+                PaletteCommand::new(format!("Go to {name}"))
+                    .group("Navigate")
+                    .icon(*icon)
+            })
+            .collect();
+        commands.extend(MATERIALS.iter().map(|(_, name)| {
+            PaletteCommand::new(format!("Use the {name} material"))
+                .group("Appearance")
+                .keywords("theme style design")
+                .icon(Icon::Swatch)
+        }));
+        let dark = self.mode == ThemeMode::Dark;
+        commands.push(
+            PaletteCommand::new(if dark {
+                "Switch to light mode"
+            } else {
+                "Switch to dark mode"
+            })
+            .group("Appearance")
+            .icon(if dark { Icon::Sun } else { Icon::Moon }),
+        );
+        commands.push(
+            PaletteCommand::new("Queue a new render")
+                .group("Render")
+                .icon(Icon::Plus),
+        );
+        let Some(ran) = self.palette.show(ctx, &commands) else {
+            return;
+        };
+        match ran {
+            0..3 => self.page = PAGES[ran].0,
+            3..6 => self.set_material(MATERIALS[ran - 3].0),
+            6 => self.set_mode(if dark {
+                ThemeMode::Light
+            } else {
+                ThemeMode::Dark
+            }),
+            _ => {
+                self.toasts.add(Toast::success("Render queued"));
+            }
+        }
     }
 
     /// Renders the whole app into `ui` (used by `eframe` and headless captures).
@@ -324,11 +427,11 @@ impl StudioApp {
         let main_rect =
             Rect::from_min_max(pos2(main_left, area.min.y), pos2(main_right, area.max.y));
 
-        // Docked regions are square in the Layered material and float as rounded glass panes in
-        // the all-glass material.
+        // Docked regions share one hairline with their neighbor; in the all-glass material they
+        // float as rounded panes instead.
         let mut panel = self.theme.panel_surface();
         if !frosted {
-            panel = panel.with_corner_radius(0.0);
+            panel = panel.docked();
         }
         if show_sidebar {
             self.sidebar(ui, sidebar_rect, frosted);
@@ -339,11 +442,19 @@ impl StudioApp {
                 self.main_column(ui, main_rect);
                 if show_inspector {
                     paint_glass_surface_ui(ui, inspector_rect, &panel, false);
+                    if !frosted {
+                        paint_dock_edge(
+                            ui.painter(),
+                            inspector_rect,
+                            DockSide::Right,
+                            self.theme.neutrals.border,
+                        );
+                    }
                     self.inspector(ui, inspector_rect);
                 }
                 self.cancel_dialog(ui);
             }
-            StudioPage::Components => {
+            StudioPage::Components | StudioPage::Console => {
                 let page_rect = if show_inspector {
                     main_rect.union(inspector_rect)
                 } else {
@@ -351,10 +462,15 @@ impl StudioApp {
                 };
                 paint_glass_surface_ui(ui, page_rect, &panel, false);
                 let theme = self.theme.clone();
-                self.components
-                    .show(ui, page_rect, &theme, &mut self.toasts);
+                if self.page == StudioPage::Console {
+                    self.console.show(ui, page_rect, &theme, &mut self.toasts);
+                } else {
+                    self.components
+                        .show(ui, page_rect, &theme, &mut self.toasts);
+                }
             }
         }
+        self.command_palette(ui.ctx());
         self.toasts.show(ui.ctx());
     }
 
@@ -405,13 +521,21 @@ impl StudioApp {
                 .width(rect.width())
                 .padding(Margin::symmetric(12, 14));
             if !frosted {
-                sidebar = sidebar.corner_radius(0.0);
+                sidebar = sidebar.docked(DockSide::Left);
             }
             sidebar.show(ui, |ui| {
                 ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
                 brand_header(ui, &theme);
-                ui.add_space(18.0);
+                ui.add_space(12.0);
 
+                if SidebarItem::with_icon(Icon::Search, "Search or run")
+                    .badge("Ctrl K")
+                    .show(ui)
+                    .clicked()
+                {
+                    self.palette.open();
+                }
+                ui.add_space(10.0);
                 if SidebarItem::with_icon(Icon::List, "Render queue")
                     .badge(&active_jobs)
                     .selected(self.page == StudioPage::RenderQueue)
@@ -420,17 +544,20 @@ impl StudioApp {
                 {
                     self.page = StudioPage::RenderQueue;
                 }
+                if SidebarItem::with_icon(Icon::Broadcast, "Live console")
+                    .selected(self.page == StudioPage::Console)
+                    .show(ui)
+                    .clicked()
+                {
+                    self.page = StudioPage::Console;
+                }
                 if SidebarItem::with_icon(Icon::Widgets, "Components")
-                    .badge("New")
                     .selected(self.page == StudioPage::Components)
                     .show(ui)
                     .clicked()
                 {
                     self.page = StudioPage::Components;
                 }
-                SidebarItem::with_icon(Icon::Layers, "Assets").show(ui);
-                SidebarItem::with_icon(Icon::Clock, "History").show(ui);
-                SidebarItem::with_icon(Icon::Chart, "Usage").show(ui);
                 ui.add_space(18.0);
 
                 section_label(ui, &theme, "Projects");
@@ -462,7 +589,12 @@ impl StudioApp {
 
     fn appearance(&mut self, ui: &mut Ui) {
         let theme = self.theme.clone();
-        section_label(ui, &theme, "Appearance");
+        ui.horizontal(|ui| {
+            section_label(ui, &theme, "Appearance");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                self.display_settings(ui);
+            });
+        });
         ui.spacing_mut().item_spacing = vec2(0.0, 8.0);
 
         let mut mode_idx = usize::from(self.mode == ThemeMode::Light);
@@ -470,48 +602,103 @@ impl StudioApp {
             .add(GlassSegmented::new(&mut mode_idx, &["Dark", "Light"]).fill_width(true))
             .changed()
         {
-            self.mode = if mode_idx == 0 {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            };
-            self.rebuild_theme();
+            self.set_mode([ThemeMode::Dark, ThemeMode::Light][mode_idx]);
         }
 
-        let mut material_idx = usize::from(self.material == SurfaceStyle::Frosted);
+        let materials = [
+            SurfaceStyle::Layered,
+            SurfaceStyle::Frosted,
+            SurfaceStyle::Spectrum,
+        ];
+        let mut material_idx = materials
+            .iter()
+            .position(|m| *m == self.material)
+            .unwrap_or(0);
         if ui
-            .add(GlassSegmented::new(&mut material_idx, &["Layered", "All glass"]).fill_width(true))
+            .add(
+                GlassSegmented::new(&mut material_idx, &["Layered", "Glass", "Spectrum"])
+                    .fill_width(true),
+            )
             .changed()
         {
-            self.material = if material_idx == 0 {
-                SurfaceStyle::Layered
-            } else {
-                SurfaceStyle::Frosted
-            };
-            self.rebuild_theme();
+            self.set_material(materials[material_idx]);
         }
 
         ui.horizontal(|ui| {
+            ui.add_space(4.0);
             ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
             let dark = self.mode == ThemeMode::Dark;
             for accent in AccentPalette::ALL {
-                let (rect, response) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::click());
+                let selected = accent == self.accent;
+                let (rect, response) = ui.allocate_exact_size(vec2(18.0, 24.0), Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::selected(
+                        egui::Role::RadioButton,
+                        true,
+                        selected,
+                        accent.label(),
+                    )
+                });
                 let response = response.on_hover_text(accent.label());
+                let ink =
+                    self.material == SurfaceStyle::Spectrum && accent == AccentPalette::Graphite;
+                let color = if ink {
+                    theme.palette.text_primary
+                } else {
+                    accent.prism(dark)
+                };
                 let painter = ui.painter();
-                painter.circle_filled(rect.center(), 8.0, accent.prism(dark));
-                if accent == self.accent {
-                    painter.circle_stroke(
-                        rect.center(),
-                        10.5,
-                        Stroke::new(1.5, theme.palette.text_primary),
-                    );
+                painter.circle_filled(rect.center(), if selected { 6.0 } else { 8.0 }, color);
+                if selected {
+                    painter.circle_stroke(rect.center(), 9.0, Stroke::new(1.5, color));
                 }
+                let dot = Rect::from_center_size(rect.center(), vec2(20.0, 20.0));
+                paint_focus_ring(ui, &response, dot, 10.0);
                 if response.clicked() {
                     self.set_accent(accent);
                 }
             }
         });
         ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+    }
+
+    /// Density and motion, one level down: they are set once and forgotten.
+    fn display_settings(&mut self, ui: &mut Ui) {
+        let button = ui
+            .add(GlassButton::icon_only(Icon::Sliders).min_size(vec2(26.0, 26.0)))
+            .on_hover_text("Display settings");
+        let _ = GlassPopover::new(&button).width(264.0).show(|ui| {
+            let theme = self.theme.clone();
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.label(styled(
+                ui.ctx(),
+                "Density",
+                12.0,
+                FontWeight::Medium,
+                theme.palette.text_secondary,
+            ));
+            let densities = [Density::Compact, Density::Comfortable, Density::Spacious];
+            let mut index = densities
+                .iter()
+                .position(|d| *d == self.density)
+                .unwrap_or(1);
+            let labels = ["Compact", "Default", "Spacious"];
+            let mut changed = ui
+                .add(GlassSegmented::new(&mut index, &labels).fill_width(true))
+                .changed();
+            self.density = densities[index];
+            ui.add_space(4.0);
+            changed |= toggle_row(
+                ui,
+                &theme,
+                "Reduce motion",
+                "Skip every animation",
+                &mut self.reduced_motion,
+            );
+            if changed {
+                self.rebuild_theme();
+            }
+        });
     }
 
     // ----------------------------------------------------------------------------------------
@@ -552,23 +739,12 @@ impl StudioApp {
                             .optional_counts(&counts),
                         );
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            const SORTS: [&str; 3] = ["Priority", "Progress", "Name"];
-                            let sort = ui.add(
-                                GlassButton::ghost(format!("Sort: {}", SORTS[self.sort]))
-                                    .icon(Icon::ChevronDown)
-                                    .min_size(vec2(0.0, 28.0)),
+                            const SORTS: [&str; 3] = ["By priority", "By progress", "By name"];
+                            ui.add(
+                                GlassSelect::new("job-sort", &mut self.sort, &SORTS)
+                                    .accessible_label("Sort jobs")
+                                    .width(132.0),
                             );
-                            let _ = GlassMenu::new(&sort).min_width(160.0).show(|ui| {
-                                GlassMenu::section(ui, "Sort by");
-                                for (i, label) in SORTS.into_iter().enumerate() {
-                                    if ui
-                                        .add(MenuItem::new(label).checked(self.sort == i))
-                                        .clicked()
-                                    {
-                                        self.sort = i;
-                                    }
-                                }
-                            });
                         });
                     });
                 });
@@ -1186,16 +1362,11 @@ impl StudioApp {
                     theme.palette.text_secondary,
                 ));
                 ui.add_space(8.0);
-                ComboBox::from_id_salt("prism_studio_format")
-                    .width(body.width())
-                    .selected_text(FORMATS[self.format])
-                    .show_ui(ui, |ui| {
-                        for (i, f) in FORMATS.iter().enumerate() {
-                            ui.selectable_value(&mut self.format, i, *f);
-                        }
-                    })
-                    .response
-                    .accessible_name("Format");
+                ui.add(
+                    GlassSelect::new("prism_studio_format", &mut self.format, &FORMATS)
+                        .accessible_label("Format")
+                        .width(body.width()),
+                );
             });
         });
     }
@@ -1231,7 +1402,7 @@ impl TableColumns {
     }
 }
 
-fn styled(
+pub(crate) fn styled(
     ctx: &egui::Context,
     text: &str,
     size: f32,
@@ -1279,28 +1450,26 @@ fn brand_header(ui: &mut Ui, theme: &PrismTheme) {
         vec2(28.0, 28.0),
     );
     let painter = ui.painter();
-    paint_glass_gradient_fill(
-        painter,
-        logo,
-        8.0,
-        theme.palette.accent,
-        Color32::from_rgb(168, 85, 247),
-        Stroke::NONE,
-        Color32::from_rgba_unmultiplied(255, 255, 255, 64),
-    );
+    let spectrum = theme.surface_style == SurfaceStyle::Spectrum;
+    let (top, bottom, mark) = if spectrum {
+        let ink = theme.palette.text_primary;
+        (ink, ink, theme.palette.canvas)
+    } else {
+        let accent = theme.palette.accent;
+        let violet = Color32::from_rgb(168, 85, 247);
+        (accent, accent.lerp_to_gamma(violet, 0.65), Color32::WHITE)
+    };
+    paint_gradient_rect(painter, logo, 8.0, top, bottom);
     let c = logo.center();
     let tri = vec![
         pos2(c.x, c.y - 6.5),
         pos2(c.x + 7.0, c.y + 5.5),
         pos2(c.x - 7.0, c.y + 5.5),
     ];
-    painter.add(egui::Shape::closed_line(
-        tri,
-        Stroke::new(1.6, Color32::WHITE),
-    ));
+    painter.add(egui::Shape::closed_line(tri, Stroke::new(1.6, mark)));
     painter.line_segment(
         [pos2(c.x, c.y - 6.5), pos2(c.x, c.y + 5.5)],
-        Stroke::new(1.6, Color32::WHITE),
+        Stroke::new(1.6, mark),
     );
     let ctx = ui.ctx();
     painter.text(
@@ -1430,7 +1599,13 @@ fn stats_strip(ui: &mut Ui, theme: &PrismTheme, rect: Rect) {
     }
 }
 
-fn toggle_row(ui: &mut Ui, theme: &PrismTheme, title: &str, subtitle: &str, value: &mut bool) {
+fn toggle_row(
+    ui: &mut Ui,
+    theme: &PrismTheme,
+    title: &str,
+    subtitle: &str,
+    value: &mut bool,
+) -> bool {
     let ctx = ui.ctx().clone();
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
@@ -1451,22 +1626,24 @@ fn toggle_row(ui: &mut Ui, theme: &PrismTheme, title: &str, subtitle: &str, valu
             ));
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.add(GlassToggle::new(value)).accessible_name(title);
-        });
-    });
+            ui.add(GlassToggle::new(value))
+                .accessible_name(title)
+                .changed()
+        })
+        .inner
+    })
+    .inner
 }
 
 /// A stand-in render preview: a night street with warm lantern lights, plus a glass frame pill.
 fn paint_preview(ui: &mut Ui, theme: &PrismTheme, rect: Rect, job: &Job) {
     let painter = ui.painter().with_clip_rect(rect.shrink(1.0));
-    paint_glass_gradient_fill(
+    paint_gradient_rect(
         &painter,
         rect,
         10.0,
         Color32::from_rgb(10, 14, 42),
         Color32::from_rgb(58, 35, 80),
-        Stroke::NONE,
-        Color32::TRANSPARENT,
     );
     let at = |x: f32, y: f32| {
         pos2(

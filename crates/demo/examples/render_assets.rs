@@ -10,6 +10,7 @@
 use std::fs;
 use std::path::Path;
 
+use demo::components::GallerySection;
 use demo::{DemoApp, DemoTab, StudioApp, StudioPage};
 use egui::{Align2, Area, Color32, FontId, Id, Margin, RichText, pos2, vec2};
 use egui_kittest::Harness;
@@ -669,9 +670,21 @@ fn capture_studio_page(
     filename: &str,
     assets_dir: &Path,
 ) {
+    capture_studio_app(preset, real_blur, filename, assets_dir, |app| {
+        app.set_accent(accent);
+        app.page = page;
+    });
+}
+
+fn capture_studio_app(
+    preset: PrismPreset,
+    real_blur: bool,
+    filename: &str,
+    assets_dir: &Path,
+    configure: impl FnOnce(&mut StudioApp),
+) {
     let mut app = StudioApp::with_preset(preset);
-    app.set_accent(accent);
-    app.page = page;
+    configure(&mut app);
     app.theme.real_blur_enabled = real_blur;
 
     let mut installed = false;
@@ -713,24 +726,80 @@ fn main() {
     let assets_dir = Path::new("assets");
     fs::create_dir_all(assets_dir).expect("failed to create assets directory");
 
-    // v0.4 components gallery.
-    capture_studio_page(
+    let only = std::env::args().nth(1);
+    let only = only.as_deref();
+
+    // The Spectrum language: the live console, on air and in preview, and the render queue.
+    for (preset, live, page, filename) in [
+        (
+            PrismPreset::SpectrumDark,
+            true,
+            StudioPage::Console,
+            "spectrum-dark.png",
+        ),
+        (
+            PrismPreset::SpectrumLight,
+            false,
+            StudioPage::Console,
+            "spectrum-light.png",
+        ),
+        (
+            PrismPreset::SpectrumDark,
+            true,
+            StudioPage::RenderQueue,
+            "spectrum-queue-dark.png",
+        ),
+    ] {
+        capture_studio_app(preset, true, filename, assets_dir, |app| {
+            app.page = page;
+            app.console.live = live;
+        });
+    }
+    capture_studio_app(
         PrismPreset::PrismDark,
-        AccentPalette::Cobalt,
         true,
-        StudioPage::Components,
-        "prism-components-dark.png",
+        "prism-command-palette.png",
         assets_dir,
+        |app| app.palette.open(),
     );
-    capture_studio_page(
-        PrismPreset::PrismGlassLight,
-        AccentPalette::Violet,
-        true,
-        StudioPage::Components,
-        "prism-components-glass-light.png",
-        assets_dir,
-    );
-    if std::env::args().nth(1).as_deref() == Some("components") {
+    if only == Some("spectrum") {
+        return;
+    }
+
+    // Components gallery, one image per tab.
+    for (preset, section, filename) in [
+        (
+            PrismPreset::PrismDark,
+            GallerySection::Controls,
+            "components-controls.png",
+        ),
+        (
+            PrismPreset::PrismGlassLight,
+            GallerySection::Inputs,
+            "components-inputs.png",
+        ),
+        (
+            PrismPreset::PrismLight,
+            GallerySection::Data,
+            "components-data.png",
+        ),
+        (
+            PrismPreset::PrismGlassDark,
+            GallerySection::Overlays,
+            "components-overlays.png",
+        ),
+        (
+            PrismPreset::SpectrumDark,
+            GallerySection::Live,
+            "components-live.png",
+        ),
+    ] {
+        capture_studio_app(preset, true, filename, assets_dir, |app| {
+            app.page = StudioPage::Components;
+            app.components.section = section;
+        });
+    }
+    if only == Some("components") {
         return;
     }
 
@@ -765,7 +834,7 @@ fn main() {
         "prism-glass-dark-fallback.png",
         assets_dir,
     );
-    if std::env::args().nth(1).as_deref() == Some("prism") {
+    if only == Some("prism") {
         return;
     }
 

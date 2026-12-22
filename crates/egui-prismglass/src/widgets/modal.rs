@@ -4,7 +4,7 @@ use egui::{Color32, Context, Id, Margin, Modal, Rect, Response, Sense, Ui, Vec2,
 
 use super::overlay::{floating_tokens, glass_layer};
 use crate::icons::Icon;
-use crate::theme::{PrismTheme, ThemeMode};
+use crate::theme::{PrismTheme, SurfaceStyle, ThemeMode};
 use crate::typography::{FontWeight, prism_font};
 
 /// A centered glass dialog over a dimming scrim, with a title, optional description and icon,
@@ -144,10 +144,11 @@ impl GlassModal {
         }
         let theme = PrismTheme::from_ctx(ctx);
         let scrim = self.scrim.unwrap_or_else(|| {
-            Color32::from_black_alpha(if theme.mode == ThemeMode::Dark {
-                115
-            } else {
-                72
+            Color32::from_black_alpha(match (theme.surface_style, theme.mode) {
+                // Pure black surfaces need a deeper veil before a dialog stands out.
+                (SurfaceStyle::Spectrum, ThemeMode::Dark) => 158,
+                (_, ThemeMode::Dark) => 115,
+                (_, ThemeMode::Light) => 72,
             })
         });
         let screen = ctx.content_rect();
@@ -158,9 +159,13 @@ impl GlassModal {
             .backdrop_color(scrim)
             .frame(egui::Frame::NONE)
             .show(ctx, |ui| {
-                let radius = (theme.radius.lg.clamp(10.0, 16.0)
-                    * theme.radius_scale.clamp(0.0, 2.0))
-                .min(24.0);
+                let base = if theme.surface_style == SurfaceStyle::Spectrum {
+                    theme.radius.xl
+                } else {
+                    theme.radius.lg
+                };
+                let radius =
+                    (base.clamp(10.0, 16.0) * theme.radius_scale.clamp(0.0, 2.0)).min(24.0);
                 let tokens = floating_tokens(&theme, Some(radius));
                 glass_layer(ui, Margin::same(20), &tokens, |ui| {
                     ui.set_width(width - 40.0);
@@ -247,9 +252,10 @@ impl GlassModal {
                 response.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Close")
                 });
-                if enabled && (response.hovered() || response.has_focus()) {
+                if enabled && response.hovered() {
                     ui.painter().rect_filled(rect, 6.0, theme.neutrals.selected);
                 }
+                crate::focus::paint_focus_ring(ui, &response, rect, 6.0);
                 Icon::Close.paint(
                     ui.painter(),
                     Rect::from_center_size(rect.center(), Vec2::splat(12.0)),

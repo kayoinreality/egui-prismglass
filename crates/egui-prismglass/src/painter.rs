@@ -16,12 +16,14 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::{
-    Color32, ColorImage, Context, CornerRadius, Id, Painter, Pos2, Rect, Shape, Stroke, StrokeKind,
-    TextureHandle, TextureOptions, TextureWrapMode, Ui, pos2, vec2,
+    Color32, ColorImage, Context, CornerRadius, Id, Painter, Pos2, Rect, Shadow, Shape, Stroke,
+    StrokeKind, TextureHandle, TextureOptions, TextureWrapMode, Ui, pos2, vec2,
 };
 
-use crate::theme::{PrismTheme, SurfaceStyle, ThemeMode};
-use crate::tokens::{BackdropScene, GlassSurfaceTokens, blend_colors, scale_alpha};
+use crate::theme::{PrismTheme, ThemeMode};
+use crate::tokens::{
+    BackdropScene, DockSide, EdgeStyle, GlassSurfaceTokens, blend_colors, scale_alpha,
+};
 
 const CORNER_SEGMENTS: usize = 8;
 const GRAIN_TEXTURE_ID: &str = "egui_prismglass_frost_grain_tex";
@@ -148,19 +150,10 @@ fn build_surface_shapes(
 
     // 1. Elevation shadow (exterior-only for translucent overlays, dual-layer for opaque/backdrop cards).
     if exterior_only_shadow {
-        if tokens.shadow != egui::Shadow::NONE || tokens.contact_shadow != egui::Shadow::NONE {
-            shapes.push(Shape::rect_stroke(
-                rect,
-                corner_radius,
-                Stroke::new(6.0, Color32::from_rgba_unmultiplied(0, 0, 0, 22)),
-                StrokeKind::Outside,
-            ));
-            shapes.push(Shape::rect_stroke(
-                rect,
-                corner_radius,
-                Stroke::new(2.0, Color32::from_rgba_unmultiplied(0, 0, 0, 44)),
-                StrokeKind::Outside,
-            ));
+        for shadow in [tokens.shadow, tokens.contact_shadow] {
+            if shadow != Shadow::NONE {
+                shapes.push(exterior_shadow_shape(rect, r, shadow));
+            }
         }
     } else {
         push_shadow_shapes(&mut shapes, rect, corner_radius, tokens);
@@ -183,14 +176,18 @@ fn build_surface_shapes(
         return shapes;
     }
 
-    let fill_mesh = rounded_rect_gradient_mesh(
-        rect,
-        r,
-        tokens.gradient_top,
-        tokens.tint,
-        tokens.gradient_bottom,
-    );
-    shapes.push(Shape::mesh(fill_mesh));
+    if tokens.edge == EdgeStyle::Hairline {
+        // Flat film: `epaint` antialiases the silhouette, which a hand-built mesh would not.
+        shapes.push(Shape::rect_filled(rect, corner_radius, tokens.tint));
+    } else {
+        shapes.push(Shape::mesh(rounded_rect_gradient_mesh(
+            rect,
+            r,
+            tokens.gradient_top,
+            tokens.tint,
+            tokens.gradient_bottom,
+        )));
+    }
 
     // 3. Subtle procedural micro-grain overlay for tactile frosted-glass feel.
     if let Some(tex) = grain_tex {
@@ -230,7 +227,35 @@ fn push_shadow_shapes(
     }
 }
 
+/// Even 1px border plus a 1px highlight just below the top edge, fading out into the corners.
+fn push_hairline_shapes(shapes: &mut Vec<Shape>, rect: Rect, r: f32, tokens: &GlassSurfaceTokens) {
+    if tokens.border_width > 0.0 && tokens.border.a() > 0 {
+        shapes.push(Shape::rect_stroke(
+            rect,
+            CornerRadius::same(r.round().clamp(0.0, 255.0) as u8),
+            Stroke::new(tokens.border_width, tokens.border),
+            StrokeKind::Inside,
+        ));
+    }
+    let inset = r.max(1.0);
+    if tokens.inner_glow.a() > 0 && rect.width() > 2.0 * inset + 4.0 && rect.height() > 6.0 {
+        let y = rect.min.y + tokens.border_width.max(1.0);
+        shapes.push(Shape::rect_filled(
+            Rect::from_min_max(
+                pos2(rect.min.x + inset, y),
+                pos2(rect.max.x - inset, y + 1.0),
+            ),
+            CornerRadius::ZERO,
+            tokens.inner_glow,
+        ));
+    }
+}
+
 fn push_bevel_shapes(shapes: &mut Vec<Shape>, rect: Rect, r: f32, tokens: &GlassSurfaceTokens) {
+    if tokens.edge == EdgeStyle::Hairline {
+        push_hairline_shapes(shapes, rect, r, tokens);
+        return;
+    }
     if tokens.inner_glow.a() > 0 && rect.width() > 6.0 && rect.height() > 6.0 {
         let inset_rect = rect.shrink(1.0);
         let inner_radius = (r - 1.0).max(0.0);
@@ -267,6 +292,155 @@ fn push_bevel_shapes(shapes: &mut Vec<Shape>, rect: Rect, r: f32, tokens: &Glass
         );
         shapes.push(Shape::mesh(rim_mesh));
     }
+}
+
+/// Paints the single hairline that separates a docked region (sidebar, inspector, toolbar) from
+/// the content next to it. `side` is the window edge the region is attached to.
+///
+/// Pair it with [`GlassSurfaceTokens::docked`]:
+///
+/// ```no_run
+/// # use egui_prismglass::{DockSide, PrismTheme, paint_dock_edge, paint_glass_surface_ui};
+/// # fn demo(ui: &mut egui::Ui, inspector: egui::Rect) {
+/// let theme = PrismTheme::from_ctx(ui.ctx());
+/// paint_glass_surface_ui(ui, inspector, &theme.panel_surface().docked(), false);
+/// paint_dock_edge(ui.painter(), inspector, DockSide::Right, theme.neutrals.border);
+/// # }
+/// ```
+pub fn paint_dock_edge(painter: &Painter, rect: Rect, side: DockSide, color: Color32) {
+    if !rect.is_positive() || color.a() == 0 {
+        return;
+    }
+    let line = match side {
+        DockSide::Left => Rect::from_min_max(pos2(rect.max.x - 1.0, rect.min.y), rect.max),
+        DockSide::Right => Rect::from_min_max(rect.min, pos2(rect.min.x + 1.0, rect.max.y)),
+        DockSide::Top => Rect::from_min_max(pos2(rect.min.x, rect.max.y - 1.0), rect.max),
+        DockSide::Bottom => Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + 1.0)),
+    };
+    painter.rect_filled(line, CornerRadius::ZERO, color);
+}
+
+/// A soft drop shadow that exists only *outside* `rect`.
+///
+/// [`egui::Shadow::as_shape`] also fills the area under the surface, which would darken whatever
+/// shows through translucent glass. This one starts at the silhouette and fades outwards.
+pub(crate) fn exterior_shadow_shape(rect: Rect, corner_radius: f32, shadow: Shadow) -> Shape {
+    /// Points per corner arc and per straight edge, and rings across the fade.
+    const ARC: usize = 8;
+    const EDGE: usize = 8;
+    const RINGS: usize = 10;
+    if shadow.color.a() == 0 || !rect.is_positive() {
+        return Shape::Noop;
+    }
+    let half_blur = f32::from(shadow.blur) * 0.5;
+    let spread = f32::from(shadow.spread);
+    let offset = vec2(f32::from(shadow.offset[0]), f32::from(shadow.offset[1]));
+    let max_r = rect.width().min(rect.height()) * 0.5;
+    let radius = corner_radius.clamp(0.0, max_r);
+    let caster = rect.translate(offset).expand(spread);
+    // The fade ends here, but never inside the surface (an offset can push the far edge under it).
+    let outer = caster.expand(half_blur).union(rect);
+
+    // Distance from `p` to the rounded outline of the casting rectangle, negative inside it.
+    let distance = |p: Pos2| {
+        let r = radius + spread;
+        let q = (p - caster.center()).abs() - caster.size() * 0.5 + egui::Vec2::splat(r);
+        q.max(egui::Vec2::ZERO).length() + q.x.max(q.y).min(0.0) - r
+    };
+    let contour = |rect: Rect, r: f32| {
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let centers = [
+            pos2(rect.max.x - r, rect.min.y + r),
+            pos2(rect.max.x - r, rect.max.y - r),
+            pos2(rect.min.x + r, rect.max.y - r),
+            pos2(rect.min.x + r, rect.min.y + r),
+        ];
+        let mut points = Vec::with_capacity(4 * (ARC + EDGE));
+        for k in 0..4 {
+            let start = quarter * (k as f32 - 1.0);
+            for i in 0..=ARC {
+                let angle = start + quarter * i as f32 / ARC as f32;
+                points.push(centers[k] + egui::Vec2::angled(angle) * r);
+            }
+            let normal = egui::Vec2::angled(start + quarter) * r;
+            let (from, to) = (centers[k] + normal, centers[(k + 1) % 4] + normal);
+            points.extend((1..EDGE).map(|i| from.lerp(to, i as f32 / EDGE as f32)));
+        }
+        points
+    };
+
+    let inner = contour(rect, radius);
+    let outer = contour(outer, radius + half_blur + spread.max(0.0));
+    let count = inner.len() as u32;
+    let mut mesh = Mesh::default();
+    for ring in 0..=RINGS {
+        let t = ring as f32 / RINGS as f32;
+        for (a, b) in inner.iter().zip(&outer) {
+            let p = a.lerp(*b, t);
+            let x = ((half_blur - distance(p)) / (2.0 * half_blur).max(1.0)).clamp(0.0, 1.0);
+            let alpha = if ring == RINGS {
+                0.0
+            } else {
+                x * x * (3.0 - 2.0 * x)
+            };
+            mesh.colored_vertex(p, scale_alpha(shadow.color, alpha));
+        }
+        if ring > 0 {
+            let (near, far) = ((ring as u32 - 1) * count, ring as u32 * count);
+            for i in 0..count {
+                let next = (i + 1) % count;
+                mesh.add_triangle(near + i, near + next, far + i);
+                mesh.add_triangle(near + next, far + next, far + i);
+            }
+        }
+    }
+    Shape::mesh(mesh)
+}
+
+/// Paints an antialiased rounded rectangle with a vertical gradient from `top` to `bottom`.
+pub fn paint_gradient_rect(
+    painter: &Painter,
+    rect: Rect,
+    corner_radius: f32,
+    top: Color32,
+    bottom: Color32,
+) {
+    if !rect.is_positive() {
+        return;
+    }
+    let feather = 1.0 / painter.ctx().pixels_per_point().max(0.5);
+    let half = (feather * 0.5).min(rect.width().min(rect.height()) * 0.25);
+    let r = corner_radius
+        .max(0.0)
+        .min(rect.width().min(rect.height()) * 0.5);
+    let inner_rect = rect.shrink(half);
+    let outer_rect = rect.expand(half);
+    // Same segment count on both rings, so vertices pair up along the feathered edge.
+    let inner = rounded_rect_perimeter_mode(inner_rect, (r - half).max(0.0), 12, true);
+    let outer = rounded_rect_perimeter_mode(outer_rect, r + half, 12, true);
+    let color_at = |p: Pos2| {
+        blend_colors(
+            top,
+            bottom,
+            ((p.y - rect.min.y) / rect.height()).clamp(0.0, 1.0),
+        )
+    };
+    let mut mesh = Mesh::default();
+    mesh.colored_vertex(rect.center(), color_at(rect.center()));
+    for (i, o) in inner.iter().zip(&outer) {
+        mesh.colored_vertex(*i, color_at(*i));
+        mesh.colored_vertex(*o, Color32::TRANSPARENT);
+    }
+    let n = inner.len().min(outer.len()) as u32;
+    for i in 0..n {
+        let next = (i + 1) % n;
+        let (i0, o0) = (1 + i * 2, 2 + i * 2);
+        let (i1, o1) = (1 + next * 2, 2 + next * 2);
+        mesh.add_triangle(0, i0, i1);
+        mesh.add_triangle(i0, o0, o1);
+        mesh.add_triangle(i0, o1, i1);
+    }
+    painter.add(Shape::mesh(mesh));
 }
 
 /// Paints a clean pill or rounded-rect button surface (flat or subtly frosted, never glossy).
@@ -325,7 +499,7 @@ pub fn paint_prism_backdrop_ui(
         return;
     }
 
-    if theme.surface_style == SurfaceStyle::Minimal {
+    if !theme.surface_style.uses_backdrop() {
         ui.painter()
             .rect_filled(rect, CornerRadius::ZERO, theme.palette.canvas);
         return;
@@ -357,7 +531,7 @@ pub fn paint_prism_backdrop(
         return;
     }
 
-    if theme.surface_style == SurfaceStyle::Minimal {
+    if !theme.surface_style.uses_backdrop() {
         painter.rect_filled(rect, CornerRadius::ZERO, theme.palette.canvas);
         return;
     }
@@ -992,6 +1166,42 @@ fn rounded_rect_perimeter_mode(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exterior_shadow_never_covers_the_surface_and_fades_to_nothing() {
+        let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(300.0, 160.0));
+        for (radius, offset, spread) in [(16.0, [0, 16], 0), (0.0, [0, 0], 0), (80.0, [6, 4], 3)] {
+            let shadow = Shadow {
+                offset,
+                blur: 40,
+                spread,
+                color: Color32::from_black_alpha(115),
+            };
+            let Shape::Mesh(mesh) = exterior_shadow_shape(rect, radius, shadow) else {
+                panic!("a visible shadow is a mesh");
+            };
+            assert!(mesh.is_valid());
+            let core = rect.shrink(radius * 0.3 + 0.01);
+            for triangle in mesh.indices.as_chunks::<3>().0 {
+                let at = |i: u32| mesh.vertices[i as usize].pos.to_vec2();
+                let middle = (at(triangle[0]) + at(triangle[1]) + at(triangle[2])) / 3.0;
+                assert!(!core.contains(middle.to_pos2()), "covers the surface");
+            }
+            let bounds = mesh.calc_bounds();
+            for v in &mesh.vertices {
+                let edge = (v.pos.x - bounds.min.x)
+                    .min(bounds.max.x - v.pos.x)
+                    .min(v.pos.y - bounds.min.y)
+                    .min(bounds.max.y - v.pos.y);
+                assert!(edge > 0.01 || v.color.a() == 0, "hard outer edge");
+            }
+            assert!(mesh.vertices.iter().any(|v| v.color.a() > 20));
+        }
+        assert!(matches!(
+            exterior_shadow_shape(rect, 8.0, Shadow::NONE),
+            Shape::Noop
+        ));
+    }
 
     #[test]
     fn bevel_ring_mesh_never_mismatches_vertex_counts_for_small_radii() {

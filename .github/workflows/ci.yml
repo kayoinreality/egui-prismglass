@@ -41,6 +41,7 @@ jobs:
         run: |
           cargo check -p egui-prismglass --no-default-features
           cargo check -p egui-prismglass --features serde
+          cargo check -p egui-prismglass --features geist
           cargo check -p egui-prismglass --features blur-wgpu
           cargo check -p egui-prismglass --features blur-glow
           cargo check -p egui-prismglass --benches
@@ -88,5 +89,6 @@ jobs:
         run: |
           cargo test -p egui-prismglass --features blur-wgpu --test wgpu_blur -- --test-threads=1
           cargo test -p egui-prismglass --features blur-wgpu --test visual_regression -- --test-threads=1
+          cargo test -p egui-prismglass --features blur-wgpu,geist --test components --test behavior -- --test-threads=1
       - name: Build workspace (core + demo)
         run: cargo build --workspace

@@ -5,7 +5,7 @@ use egui::{
     vec2,
 };
 
-use crate::theme::{PrismTheme, ThemeMode};
+use crate::theme::{PrismTheme, SurfaceStyle, ThemeMode};
 use crate::tokens::{blend_colors, scale_alpha};
 
 /// A frosted-glass boolean toggle switch with smooth thumb animation and optional label.
@@ -126,6 +126,7 @@ impl Widget for GlassToggle<'_> {
                     theme.palette.text_primary,
                 );
             }
+            crate::focus::paint_focus_ring(ui, &response, switch_rect, switch_h * 0.5);
         }
 
         response
@@ -133,13 +134,19 @@ impl Widget for GlassToggle<'_> {
 }
 
 impl GlassToggle<'_> {
-    /// Prism-style switch: 36×20 track, flat accent when on, white knob with a contact shadow.
+    /// Prism-style switch: 36×20 track, flat accent when on, white knob with a contact shadow
+    /// (30×18 and flat in the Spectrum language).
     fn prism_ui(self, ui: &mut Ui, theme: &PrismTheme) -> Response {
         use super::prism_paint::{fill, knob, track_color};
         use crate::typography::{FontWeight, prism_font};
 
         let enabled = ui.is_enabled();
-        let (switch_w, switch_h) = (36.0_f32, 20.0_f32);
+        let spectrum = theme.surface_style == SurfaceStyle::Spectrum;
+        let (switch_w, switch_h) = if spectrum {
+            (30.0_f32, 18.0_f32)
+        } else {
+            (36.0, 20.0)
+        };
         let font = prism_font(ui.ctx(), 13.0, FontWeight::Regular);
         let label_galley = self.label.as_ref().map(|text| {
             ui.painter()
@@ -149,7 +156,7 @@ impl GlassToggle<'_> {
             .as_ref()
             .map_or(switch_w, |g| switch_w + 10.0 + g.size().x);
         let (outer_rect, mut response) =
-            ui.allocate_exact_size(vec2(total_w, 24.0), Sense::click());
+            ui.allocate_exact_size(vec2(total_w, theme.density.height(24.0)), Sense::click());
         if enabled && response.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
@@ -175,17 +182,32 @@ impl GlassToggle<'_> {
             );
             let off = track_color(theme);
             let bg = blend_colors(off, theme.palette.accent, anim);
-            let border = scale_alpha(theme.neutrals.border_strong, 1.0 - anim);
+            let border = if spectrum {
+                Color32::TRANSPARENT
+            } else {
+                scale_alpha(theme.neutrals.border_strong, 1.0 - anim)
+            };
             fill(painter, switch_rect, switch_h * 0.5, bg, border);
 
-            let knob_r = 8.0;
+            let knob_r = switch_h * 0.5 - 2.0;
             let x_off = switch_rect.min.x + 2.0 + knob_r;
             let x_on = switch_rect.max.x - 2.0 - knob_r;
-            knob(
-                painter,
-                pos2(x_off + (x_on - x_off) * anim, switch_rect.center().y),
-                knob_r,
-            );
+            let center = pos2(x_off + (x_on - x_off) * anim, switch_rect.center().y);
+            if spectrum || theme.on_accent() != Color32::WHITE {
+                // A white knob would vanish on a light accent; use the ink that contrasts.
+                let off_knob = if spectrum {
+                    theme.palette.text_secondary
+                } else {
+                    Color32::WHITE
+                };
+                painter.circle_filled(
+                    center,
+                    knob_r,
+                    blend_colors(off_knob, theme.on_accent(), anim),
+                );
+            } else {
+                knob(painter, center, knob_r);
+            }
             if let Some(galley) = label_galley {
                 let pos = pos2(
                     switch_rect.max.x + 10.0,
@@ -193,6 +215,7 @@ impl GlassToggle<'_> {
                 );
                 painter.galley(pos, galley, theme.palette.text_primary);
             }
+            crate::focus::paint_focus_ring(ui, &response, switch_rect, switch_h * 0.5);
         }
         response
     }

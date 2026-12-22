@@ -2,7 +2,7 @@
 
 use egui::{Color32, Response, Sense, Ui, Widget, pos2, vec2};
 
-use super::prism_paint::{control_colors, drop_shadow, fill};
+use super::prism_paint::{control_colors, drop_shadow, elided, fill};
 use crate::theme::{PrismTheme, SurfaceStyle, ThemeMode};
 use crate::typography::{FontWeight, prism_font, prism_numeric_font};
 
@@ -21,7 +21,7 @@ pub struct GlassSegmented<'a> {
     labels: Vec<String>,
     counts: Vec<Option<u32>>,
     fill_width: bool,
-    height: f32,
+    height: Option<f32>,
 }
 
 impl<'a> GlassSegmented<'a> {
@@ -32,7 +32,7 @@ impl<'a> GlassSegmented<'a> {
             labels: labels.iter().map(|l| (*l).to_owned()).collect(),
             counts: Vec::new(),
             fill_width: false,
-            height: 30.0,
+            height: None,
         }
     }
 
@@ -62,9 +62,9 @@ impl<'a> GlassSegmented<'a> {
         self
     }
 
-    /// Overrides the total height in points (default `30`).
+    /// Overrides the total height in points (default `30`, scaled by the theme's density).
     pub fn height(mut self, height: f32) -> Self {
-        self.height = height.max(20.0);
+        self.height = Some(height.max(20.0));
         self
     }
 }
@@ -102,6 +102,7 @@ impl Widget for GlassSegmented<'_> {
             .map(|(m, c)| m.size().x + c.as_ref().map_or(0.0, |c| c.size().x + 4.0) + 20.0)
             .collect();
 
+        let height = self.height.unwrap_or_else(|| theme.density.height(30.0));
         let pad = 2.0;
         let gap = 2.0;
         let count_len = galleys.len();
@@ -111,8 +112,7 @@ impl Widget for GlassSegmented<'_> {
         } else {
             (natural.iter().sum::<f32>() + gap * (n - 1.0) + pad * 2.0).max(0.0)
         };
-        let (rect, mut response) =
-            ui.allocate_exact_size(vec2(total_w, self.height), Sense::click());
+        let (rect, mut response) = ui.allocate_exact_size(vec2(total_w, height), Sense::click());
 
         let inner = rect.shrink(pad);
         let widths: Vec<f32> = if self.fill_width {
@@ -154,6 +154,7 @@ impl Widget for GlassSegmented<'_> {
                 }
             }
 
+            crate::focus::capture_arrows(ui, &response, true, false);
             if response.has_focus() {
                 let next = ui.ctx().input_mut(|i| {
                     if i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight) {
@@ -187,6 +188,7 @@ impl Widget for GlassSegmented<'_> {
             let dark = theme.mode == ThemeMode::Dark;
             let (track, track_border) = match (theme.surface_style, dark) {
                 (SurfaceStyle::Frosted, _) => control_colors(&theme),
+                (SurfaceStyle::Spectrum, _) => (theme.neutrals.surface, theme.neutrals.border),
                 (_, true) => (theme.neutrals.raised, theme.neutrals.border),
                 (_, false) => (theme.neutrals.sunken, Color32::TRANSPARENT),
             };
@@ -204,27 +206,46 @@ impl Widget for GlassSegmented<'_> {
             } else {
                 theme.neutrals.control_on
             };
-            for (i, ((main, count), seg)) in galleys.into_iter().zip(&seg_rects).enumerate() {
-                let selected = i == *self.selected;
-                if selected {
+            // The raised segment glides between positions instead of teleporting.
+            if let Some(target) = seg_rects.get(*self.selected) {
+                let duration = crate::anim::motion(&ctx).base;
+                let slide = |salt: &str, value: f32| {
+                    // Relative to the control, so moving or resizing the panel never animates it.
+                    crate::anim::animate_tween(
+                        &ctx,
+                        response.id.with(salt),
+                        value,
+                        duration,
+                        crate::anim::Easing::EaseOutCubic,
+                    )
+                };
+                let index = slide("segment", *self.selected as f32).max(0.0);
+                let last = seg_rects.len() - 1;
+                let from = seg_rects[(index.floor() as usize).min(last)];
+                let to = seg_rects[(index.ceil() as usize).min(last)];
+                let thumb = if index.fract() == 0.0 {
+                    *target
+                } else {
+                    from.lerp_towards(&to, index.fract())
+                };
+                if theme.surface_style != SurfaceStyle::Spectrum {
                     drop_shadow(
                         painter,
-                        *seg,
+                        thumb,
                         seg_r,
                         egui::Shadow {
                             offset: [0, 1],
                             blur: 2,
                             spread: 0,
-                            color: Color32::from_rgba_unmultiplied(
-                                0,
-                                0,
-                                0,
-                                if dark { 64 } else { 20 },
-                            ),
+                            color: Color32::from_black_alpha(if dark { 64 } else { 20 }),
                         },
                     );
-                    fill(painter, *seg, seg_r, on_fill, theme.neutrals.border);
-                } else if hover_idx == Some(i) {
+                }
+                fill(painter, thumb, seg_r, on_fill, theme.neutrals.border);
+            }
+            for (i, ((main, count), seg)) in galleys.into_iter().zip(&seg_rects).enumerate() {
+                let selected = i == *self.selected;
+                if !selected && hover_idx == Some(i) {
                     fill(
                         painter,
                         *seg,
@@ -237,6 +258,17 @@ impl Widget for GlassSegmented<'_> {
                     theme.palette.text_primary
                 } else {
                     theme.palette.text_secondary
+                };
+                let main = if main.size().x > seg.width() - 8.0 && count.is_none() {
+                    elided(
+                        painter,
+                        self.labels[i].clone(),
+                        label_font.clone(),
+                        text_color,
+                        seg.width() - 8.0,
+                    )
+                } else {
+                    main
                 };
                 let content_w = main.size().x + count.as_ref().map_or(0.0, |c| c.size().x + 4.0);
                 let mut x = seg.center().x - content_w * 0.5;
@@ -256,6 +288,7 @@ impl Widget for GlassSegmented<'_> {
                     );
                 }
             }
+            crate::focus::paint_focus_ring(ui, &response, rect, outer_r);
         }
         response
     }
@@ -267,10 +300,7 @@ mod tests {
 
     #[test]
     fn segmented_control_renders_in_every_preset() {
-        for preset in crate::PrismPreset::PRISM
-            .into_iter()
-            .chain(crate::PrismPreset::CLASSIC)
-        {
+        for preset in crate::PrismPreset::ALL {
             let ctx = egui::Context::default();
             ctx.set_visuals(egui::Visuals::dark());
             preset.into_theme().apply(&ctx);

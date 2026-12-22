@@ -21,7 +21,7 @@ required-features = ["blur-glow"]
 [dependencies]
 eframe.workspace = true
 egui.workspace = true
-egui-prismglass.workspace = true
+egui-prismglass = { workspace = true, features = ["geist"] }
 
 # Web build (`trunk build` in crates/demo): eframe's web wgpu backend needs WebGPU/WebGL enabled.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
