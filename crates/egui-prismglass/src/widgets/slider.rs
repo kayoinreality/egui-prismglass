@@ -328,9 +328,10 @@ impl GlassSlider<'_> {
                 );
             }
             let cy = track_rect.center().y;
+            // The rail spans the full width, in line with the label; only the knob is inset.
             let rail = egui::Rect::from_min_max(
-                pos2(rail_min_x, cy - rail_h * 0.5),
-                pos2(rail_max_x, cy + rail_h * 0.5),
+                pos2(track_rect.min.x, cy - rail_h * 0.5),
+                pos2(track_rect.max.x, cy + rail_h * 0.5),
             );
             painter.rect_filled(rail, CornerRadius::same(2), track_color(theme));
             let thumb_x = rail_min_x + (rail_max_x - rail_min_x) * norm;

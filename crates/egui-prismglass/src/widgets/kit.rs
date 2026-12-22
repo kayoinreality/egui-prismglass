@@ -740,7 +740,8 @@ impl SectionHeader {
     ) -> egui::InnerResponse<R> {
         let theme = PrismTheme::from_ctx(ui.ctx());
         let response = ui.horizontal(|ui| {
-            ui.set_min_height(26.0);
+            // As tall as a button, so the title and the actions share one center line.
+            ui.set_min_height(theme.density.height(32.0));
             self.paint_title(ui, &theme);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;

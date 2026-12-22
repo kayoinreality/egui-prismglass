@@ -1129,6 +1129,9 @@ impl PrismTheme {
         ctx.set_theme(egui_theme);
 
         let previous = Self::from_ctx_opt(ctx);
+        let previous_was_frosted = previous
+            .as_ref()
+            .is_some_and(|t| t.surface_style == SurfaceStyle::Frosted);
         let previous_was_prism = previous
             .as_ref()
             .is_some_and(|prev| prev.surface_style.is_prism());
@@ -1144,6 +1147,18 @@ impl PrismTheme {
                 egui::Style::default().animation_time
             };
             ctx.all_styles_mut(|style| style.animation_time = time);
+        }
+
+        // egui fades the edges of scroll areas into `panel_fill`. Glass has no solid color to
+        // fade into: the gradient would show as a square patch over the pane's rounded corners.
+        let glass = self.surface_style == SurfaceStyle::Frosted;
+        if glass != previous_was_frosted {
+            let strength = if glass {
+                0.0
+            } else {
+                egui::style::ScrollStyle::default().fade.strength
+            };
+            ctx.all_styles_mut(|style| style.spacing.scroll.fade.strength = strength);
         }
 
         if self.surface_style.is_prism() {

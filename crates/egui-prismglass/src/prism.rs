@@ -192,25 +192,26 @@ impl PrismTheme {
             shadow(8, 24, rgba(40, 45, 80, 26))
         };
 
-        // Floating layers are glass in both materials.
+        // Floating layers are glass in both materials. Their film is dense: the blur samples the
+        // backdrop, not the widgets below, and text showing through a menu is unreadable.
         let (sidebar, floating) = if dark {
             (
                 glass(&GlassSpec {
-                    tint: rgba(22, 22, 30, 200),
+                    tint: rgba(20, 20, 26, 214),
                     border: rgba(255, 255, 255, 23),
                     highlight: rgba(255, 255, 255, 18),
                     radius: radius.lg,
                     blur: 28.0,
-                    blur_tint_alpha: 0.76,
+                    blur_tint_alpha: 0.90,
                     shadow: Shadow::NONE,
                 }),
                 glass(&GlassSpec {
-                    tint: rgba(30, 30, 40, 225),
+                    tint: rgba(28, 28, 36, 246),
                     border: rgba(255, 255, 255, 26),
                     highlight: rgba(255, 255, 255, 18),
                     radius: radius.lg,
                     blur: 24.0,
-                    blur_tint_alpha: 0.70,
+                    blur_tint_alpha: 0.80,
                     shadow: float_shadow,
                 }),
             )
@@ -226,7 +227,7 @@ impl PrismTheme {
                     shadow: Shadow::NONE,
                 }),
                 glass(&GlassSpec {
-                    tint: rgba(255, 255, 255, 220),
+                    tint: rgba(255, 255, 255, 246),
                     border: rgba(0, 0, 0, 16),
                     highlight: rgba(255, 255, 255, 230),
                     radius: radius.lg,

@@ -1,16 +1,81 @@
-//! The **Components** page of Prism Studio: every v0.4 widget in one scrollable gallery.
+//! The **Components** page of Prism Studio: every widget of the library, in five tabs.
 
 use egui::{Align, Layout, Margin, Rect, RichText, ScrollArea, Ui, UiBuilder, vec2};
 use egui_prismglass::{
-    FontWeight, GlassButton, GlassCard, GlassChip, GlassElevation, GlassEmptyState, GlassIcon,
-    GlassKbd, GlassListRow, GlassMenu, GlassModal, GlassPopover, GlassSegmented, GlassSlider,
-    GlassTextField, GlassToasts, GlassToggle, Icon, MenuItem, PrismTheme, SectionHeader, Toast,
-    ToastAnchor, prism_font,
+    BadgeVariant, FontWeight, GlassBadge, GlassBanner, GlassButton, GlassCard, GlassCheckbox,
+    GlassChip, GlassChoiceCard, GlassElevation, GlassEmptyState, GlassFader, GlassGroup, GlassIcon,
+    GlassKbd, GlassListRow, GlassMenu, GlassMeter, GlassModal, GlassNumberField, GlassPopover,
+    GlassProgress, GlassSegmented, GlassSelect, GlassSlider, GlassTable, GlassTabs, GlassTextField,
+    GlassToasts, GlassToggle, GlassTooltip, Icon, LiveBeam, LivePill, LiveState, MenuItem,
+    PrismTheme, SectionHeader, SpectrumButton, TableColumn, TableSort, Toast, ToastAnchor,
+    ToastVariant, prism_font,
 };
+
+/// A tab of the gallery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GallerySection {
+    /// Buttons, selection controls and settings groups.
+    #[default]
+    Controls,
+    /// Text and number input.
+    Inputs,
+    /// Tables, lists and small display pieces.
+    Data,
+    /// Menus, popovers, dialogs, banners and toasts.
+    Overlays,
+    /// Broadcast components: the Spectrum signals and audio meters.
+    Live,
+}
+
+impl GallerySection {
+    const ALL: [Self; 5] = [
+        Self::Controls,
+        Self::Inputs,
+        Self::Data,
+        Self::Overlays,
+        Self::Live,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Controls => "Controls",
+            Self::Inputs => "Inputs",
+            Self::Data => "Data",
+            Self::Overlays => "Overlays",
+            Self::Live => "Live",
+        }
+    }
+}
+
+struct FileRow {
+    name: &'static str,
+    kind: &'static str,
+    megabytes: u32,
+}
+
+const fn file(name: &'static str, kind: &'static str, megabytes: u32) -> FileRow {
+    FileRow {
+        name,
+        kind,
+        megabytes,
+    }
+}
 
 /// State of the components gallery.
 #[allow(clippy::struct_excessive_bools)]
 pub struct ComponentsPage {
+    pub section: GallerySection,
+    files: Vec<FileRow>,
+    file: Option<usize>,
+    file_sort: Option<TableSort>,
+    encoder: usize,
+    latency: usize,
+    position: [f32; 2],
+    opacity: u8,
+    gain: f32,
+    on_air: bool,
+    banner: bool,
+    sync: bool,
     pub query: String,
     pub name: String,
     pub stream_key: String,
@@ -32,6 +97,27 @@ pub struct ComponentsPage {
 impl Default for ComponentsPage {
     fn default() -> Self {
         Self {
+            section: GallerySection::default(),
+            files: vec![
+                file("Opening titles.mov", "Video", 1204),
+                file("Interview, second take, wide angle.mov", "Video", 980),
+                file("Interview.wav", "Audio", 310),
+                file("Theme song.flac", "Audio", 42),
+                file("Lower third.png", "Image", 2),
+            ],
+            file: Some(2),
+            file_sort: Some(TableSort {
+                column: 2,
+                descending: true,
+            }),
+            encoder: 0,
+            latency: 0,
+            position: [128.0, 72.0],
+            opacity: 80,
+            gain: -6.0,
+            on_air: true,
+            banner: true,
+            sync: true,
             query: String::new(),
             name: "Main camera".to_owned(),
             stream_key: "abc".to_owned(),
@@ -85,6 +171,36 @@ fn card(ui: &mut Ui, theme: &PrismTheme, heading: &str, sub: &str, add: impl FnO
         });
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
+/// Two equal columns, or one after the other when the page is narrow.
+fn two_columns<S>(ui: &mut Ui, state: &mut S, mut add: impl FnMut(&mut S, &mut Ui, Side)) {
+    const GAP: f32 = 16.0;
+    let width = ui.available_width();
+    if width <= 620.0 {
+        add(state, ui, Side::Left);
+        ui.add_space(GAP);
+        add(state, ui, Side::Right);
+        return;
+    }
+    let column = ((width - GAP) * 0.5).floor();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing = vec2(GAP, GAP);
+        for side in [Side::Left, Side::Right] {
+            let layout = Layout::top_down(Align::Min);
+            ui.allocate_ui_with_layout(vec2(column, 0.0), layout, |ui| {
+                ui.set_width(column);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                add(state, ui, side);
+            });
+        }
+    });
+}
+
 impl ComponentsPage {
     /// Renders the gallery into `rect`; toasts are pushed into the app-wide queue.
     pub fn show(&mut self, ui: &mut Ui, rect: Rect, theme: &PrismTheme, toasts: &mut GlassToasts) {
@@ -117,41 +233,355 @@ impl ComponentsPage {
         );
         ui.label(caption(
             ui,
-            "New in egui-prismglass 0.4: text fields, modals, toasts, menus & popovers, the shared \
-             icon set and kit components. Switch Dark/Light, material and accent in the sidebar.",
+            "Every widget, in the current theme. Switch mode, material, accent and density in the \
+             sidebar.",
             theme,
         ));
-        ui.add_space(16.0);
+        ui.add_space(10.0);
+        let mut index = GallerySection::ALL
+            .iter()
+            .position(|s| *s == self.section)
+            .unwrap_or(0);
+        ui.add(GlassTabs::new(
+            &mut index,
+            &GallerySection::ALL.map(GallerySection::label),
+        ));
+        self.section = GallerySection::ALL[index];
+        ui.add_space(20.0);
 
-        let two_columns = ui.available_width() > 620.0;
-        if two_columns {
-            let col_w = ((ui.available_width() - 16.0) * 0.5).max(260.0);
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing = vec2(16.0, 16.0);
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    self.inputs(ui, theme);
-                    ui.add_space(16.0);
-                    self.overlays(ui, theme, toasts);
+        match self.section {
+            GallerySection::Controls => {
+                two_columns(ui, self, |page, ui, side| match side {
+                    Side::Left => {
+                        Self::buttons(ui, theme, toasts);
+                        ui.add_space(16.0);
+                        page.choices(ui, theme);
+                    }
+                    Side::Right => page.settings(ui),
                 });
-                ui.allocate_ui_with_layout(vec2(col_w, 0.0), Layout::top_down(Align::Min), |ui| {
-                    ui.set_width(col_w);
-                    self.kit(ui, theme);
-                    ui.add_space(16.0);
-                    Self::buttons(ui, theme, toasts);
+            }
+            GallerySection::Inputs => {
+                two_columns(ui, self, |page, ui, side| match side {
+                    Side::Left => page.inputs(ui, theme),
+                    Side::Right => page.numbers(ui, theme),
+                });
+            }
+            GallerySection::Data => {
+                two_columns(ui, self, |page, ui, side| match side {
+                    Side::Left => {
+                        page.table(ui, theme);
+                        ui.add_space(16.0);
+                        Self::display(ui, theme);
+                    }
+                    Side::Right => page.kit(ui, theme),
+                });
+                ui.add_space(16.0);
+                self.icons(ui, theme);
+            }
+            GallerySection::Overlays => {
+                two_columns(ui, self, |page, ui, side| match side {
+                    Side::Left => page.overlays(ui, theme, toasts),
+                    Side::Right => page.feedback(ui, theme),
+                });
+            }
+            GallerySection::Live => {
+                two_columns(ui, self, |page, ui, side| match side {
+                    Side::Left => page.signals(ui, theme),
+                    Side::Right => page.audio(ui, theme),
+                });
+            }
+        }
+    }
+
+    fn choices(&mut self, ui: &mut Ui, theme: &PrismTheme) {
+        card(
+            ui,
+            theme,
+            "Choosing",
+            "Segments for a few short options, cards when each one needs explaining.",
+            |ui| {
+                ui.add(
+                    GlassSegmented::new(&mut self.tab, &["All", "Errors", "Warnings"])
+                        .optional_counts(&[Some(24), None, Some(3)]),
+                );
+                for (i, (icon, title, text)) in [
+                    (
+                        Icon::Bolt,
+                        "Low latency",
+                        "Under one second, for live chat.",
+                    ),
+                    (
+                        Icon::CheckCircle,
+                        "Quality",
+                        "Two seconds of buffer, fewer drops.",
+                    ),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    let card = GlassChoiceCard::new(self.latency == i, title)
+                        .icon(icon)
+                        .description(text);
+                    if ui.add(card).clicked() {
+                        self.latency = i;
+                    }
+                }
+            },
+        );
+    }
+
+    fn settings(&mut self, ui: &mut Ui) {
+        GlassGroup::new()
+            .title("Settings group")
+            .footer(
+                "GlassGroup lines up labels, hints and controls, and names each control for \
+                     screen readers.",
+            )
+            .show(ui, |rows| {
+                rows.row("Encoder", |ui| {
+                    ui.add(GlassSelect::new(
+                        "encoder",
+                        &mut self.encoder,
+                        &["NVENC H.264", "NVENC HEVC", "x264", "SVT-AV1"],
+                    ))
+                });
+                rows.row_with("HDR", "Needs a display with 10-bit color.", |ui| {
+                    ui.add(GlassToggle::new(&mut self.hdr))
+                });
+                rows.row("Snap to grid", |ui| {
+                    ui.add(GlassToggle::new(&mut self.snap))
+                });
+                rows.custom(|ui| {
+                    ui.add(
+                        GlassSlider::new(&mut self.bitrate, 1000.0..=20000.0)
+                            .label("Bitrate (kb/s)")
+                            .decimals(0),
+                    );
+                });
+                rows.disclosure("advanced", "Advanced", |rows| {
+                    rows.row("Keyframes", |ui| ui.label("2 s"));
+                    rows.row("Profile", |ui| ui.label("High"));
                 });
             });
-        } else {
-            self.inputs(ui, theme);
-            ui.add_space(16.0);
-            self.overlays(ui, theme, toasts);
-            ui.add_space(16.0);
-            self.kit(ui, theme);
-            ui.add_space(16.0);
-            Self::buttons(ui, theme, toasts);
-        }
+    }
+
+    fn numbers(&mut self, ui: &mut Ui, theme: &PrismTheme) {
+        card(
+            ui,
+            theme,
+            "GlassNumberField & GlassSelect",
+            "Drag to scrub, click to type, arrow keys to step.",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for (label, value) in ["X", "Y"].into_iter().zip(&mut self.position) {
+                        ui.add(
+                            GlassNumberField::new(value)
+                                .label(label)
+                                .suffix(" px")
+                                .decimals(0),
+                        );
+                    }
+                    ui.add(
+                        GlassNumberField::new(&mut self.opacity)
+                            .label("Opacity")
+                            .suffix("%")
+                            .range(0..=100)
+                            .width(124.0),
+                    );
+                });
+                ui.add(
+                    GlassSelect::new(
+                        "encoder-input",
+                        &mut self.encoder,
+                        &["NVENC H.264", "NVENC HEVC", "x264", "SVT-AV1"],
+                    )
+                    .icon(Icon::Sliders)
+                    .accessible_label("Encoder")
+                    .width(ui.available_width()),
+                );
+                ui.add(GlassCheckbox::new(&mut self.sync).label("Keep audio in sync"));
+            },
+        );
+    }
+
+    fn table(&mut self, ui: &mut Ui, theme: &PrismTheme) {
+        card(
+            ui,
+            theme,
+            "GlassTable",
+            "Sorting, selection, arrow keys, and only visible rows are laid out.",
+            |ui| {
+                let table = GlassTable::new("files")
+                    .column(TableColumn::new("Name").flex(2.0).sortable())
+                    .column(TableColumn::new("Kind").width(72.0))
+                    .column(TableColumn::new("MB").width(76.0).right().sortable())
+                    .selected(self.file)
+                    .sort(&mut self.file_sort)
+                    .show(ui, self.files.len(), |row| {
+                        let file = &self.files[row.index()];
+                        row.text(file.name);
+                        row.muted(file.kind);
+                        row.number(file.megabytes.to_string());
+                    });
+                if table.clicked.is_some() {
+                    self.file = table.clicked;
+                }
+                if table.sort_changed
+                    && let Some(sort) = self.file_sort
+                {
+                    let selected = self.file.map(|i| self.files[i].name);
+                    self.files.sort_by(|a, b| {
+                        sort.order(if sort.column == 0 {
+                            a.name.cmp(b.name)
+                        } else {
+                            a.megabytes.cmp(&b.megabytes)
+                        })
+                    });
+                    self.file = self.files.iter().position(|f| Some(f.name) == selected);
+                }
+            },
+        );
+    }
+
+    fn display(ui: &mut Ui, theme: &PrismTheme) {
+        card(
+            ui,
+            theme,
+            "Badges & progress",
+            "Status always has a word, never only a color.",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(GlassBadge::new("Ready").variant(BadgeVariant::Success));
+                    ui.add(GlassBadge::new("Draft").variant(BadgeVariant::Neutral));
+                    ui.add(GlassBadge::new("Beta").variant(BadgeVariant::Accent));
+                });
+                ui.add(GlassProgress::new(0.64));
+            },
+        );
+    }
+
+    fn feedback(&mut self, ui: &mut Ui, theme: &PrismTheme) {
+        card(
+            ui,
+            theme,
+            "GlassBanner",
+            "For a condition that stays true, next to what it affects.",
+            |ui| {
+                if self.banner {
+                    let banner = GlassBanner::new(ToastVariant::Warning, "Disk almost full")
+                        .body("12 minutes left.")
+                        .closable(true)
+                        .show(ui, |ui| ui.add(GlassButton::secondary("Free up")));
+                    self.banner = !banner.closed;
+                }
+                let _ = GlassBanner::new(ToastVariant::Danger, "YouTube refused the key").show(
+                    ui,
+                    |ui| {
+                        ui.add(GlassButton::secondary("Edit key"));
+                    },
+                );
+                let _ = GlassBanner::new(ToastVariant::Success, "Backup finished")
+                    .body("1,204 files.")
+                    .show(ui, |_| {});
+                if !self.banner && ui.add(GlassButton::ghost("Show it again")).clicked() {
+                    self.banner = true;
+                }
+            },
+        );
         ui.add_space(16.0);
-        self.icons(ui, theme);
+        card(
+            ui,
+            theme,
+            "GlassTooltip",
+            "A name, an optional sentence, and the shortcut.",
+            |ui| {
+                ui.horizontal(|ui| {
+                    for (icon, name, detail, key) in [
+                        (Icon::Undo, "Undo", "Reverts the last edit.", "Ctrl"),
+                        (Icon::Record, "Record", "Saves to the Videos folder.", "F9"),
+                        (Icon::Lock, "Lock", "Prevents accidental moves.", "L"),
+                    ] {
+                        let button = ui.add(GlassButton::icon_only(icon)).accessible_name(name);
+                        GlassTooltip::new(name)
+                            .detail(detail)
+                            .shortcut(if key == "Ctrl" {
+                                vec!["Ctrl", "Z"]
+                            } else {
+                                vec![key]
+                            })
+                            .show(&button);
+                    }
+                    ui.label(caption(ui, "Hover them.", theme));
+                });
+            },
+        );
+    }
+
+    fn signals(&mut self, ui: &mut Ui, theme: &PrismTheme) {
+        card(
+            ui,
+            theme,
+            "The spectrum is the signal",
+            "Full color only while something is on air. Everything else stays quiet.",
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(LivePill::new(LiveState::Live, "LIVE").time("01:24:07"));
+                    ui.add(LivePill::new(LiveState::Pending, "Reconnecting"));
+                    ui.add(LivePill::new(LiveState::Ready, "Preview"));
+                    ui.add(LivePill::new(LiveState::Offline, "Offline"));
+                });
+                ui.add_space(4.0);
+                ui.add(LiveBeam::new(self.on_air));
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(SpectrumButton::new("Go live").icon(Icon::Broadcast))
+                        .clicked()
+                    {
+                        self.on_air = true;
+                    }
+                    if ui
+                        .add(GlassButton::secondary("End stream").enabled(self.on_air))
+                        .clicked()
+                    {
+                        self.on_air = false;
+                    }
+                });
+            },
+        );
+    }
+
+    fn audio(&mut self, ui: &mut Ui, theme: &PrismTheme) {
+        card(
+            ui,
+            theme,
+            "GlassMeter & GlassFader",
+            "dBFS scale with peak hold. Double-click a fader to reset it.",
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    ui.add(
+                        GlassFader::new(&mut self.gain, -60.0..=6.0)
+                            .label("Gain")
+                            .suffix(" dB")
+                            .height(150.0),
+                    );
+                    for (name, levels) in [
+                        ("Mic", [-6.0, -8.0]),
+                        ("Guest", [-18.0, -21.0]),
+                        ("Clipping", [-0.5, -2.0]),
+                    ] {
+                        ui.add(
+                            GlassMeter::channels(&levels)
+                                .label(name)
+                                .id_salt(name)
+                                .vertical(150.0),
+                        );
+                    }
+                });
+                ui.add(GlassMeter::new(-12.0).label("Program"));
+            },
+        );
     }
 
     fn inputs(&mut self, ui: &mut Ui, theme: &PrismTheme) {
@@ -418,11 +848,6 @@ impl ComponentsPage {
                     ui.label(caption(ui, "Close", theme));
                     ui.add(GlassKbd::new("Esc"));
                 });
-                ui.add(
-                    GlassSegmented::new(&mut self.tab, &["All", "Errors", "Warnings"])
-                        .optional_counts(&[Some(24), None, Some(3)]),
-                )
-                .on_hover_text("optional_counts: no \"0\" next to Errors");
                 GlassEmptyState::new(Icon::Layers, "No sources yet")
                     .description("Add a camera, a window or an image.")
                     .show(ui, |ui| {
@@ -436,8 +861,8 @@ impl ComponentsPage {
         card(
             ui,
             theme,
-            "Buttons with vector icons",
-            "GlassButton::icon takes an Icon (or a glyph string, as in 0.3).",
+            "Buttons",
+            "One primary action per view; everything else is secondary or ghost.",
             |ui| {
                 ui.horizontal_wrapped(|ui| {
                     if ui
@@ -448,6 +873,7 @@ impl ComponentsPage {
                             .add(Toast::info("You are live").body("Streaming to 2 destinations."));
                     }
                     ui.add(GlassButton::secondary("Record").icon(Icon::Record));
+                    ui.add(GlassButton::danger("Delete").icon(Icon::Trash));
                     ui.add(GlassButton::ghost("Settings").icon(Icon::Settings));
                     ui.add(GlassButton::secondary("Glyph").icon("★"));
                 });

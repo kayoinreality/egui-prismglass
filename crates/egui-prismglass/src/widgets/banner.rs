@@ -117,7 +117,11 @@ impl GlassBanner {
                         }
                         let inner = actions(ui);
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.vertical(|ui| self.text(ui, &theme));
+                            if self.body.is_some() {
+                                ui.vertical(|ui| self.text(ui, &theme));
+                            } else {
+                                self.text(ui, &theme);
+                            }
                         });
                         inner
                     })

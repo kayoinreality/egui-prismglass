@@ -9,6 +9,8 @@ use crate::theme::PrismTheme;
 use crate::typography::{FontWeight, prism_font, prism_numeric_font};
 
 const PAD_X: f32 = 12.0;
+/// Rows shown before scrolling when the container has no height of its own yet.
+const MIN_ROWS: usize = 8;
 
 /// A column of a [`GlassTable`].
 #[derive(Debug, Clone)]
@@ -176,7 +178,8 @@ impl<'a> GlassTable<'a> {
         self
     }
 
-    /// Height of the scrolling body in points (default: the available height).
+    /// Height of the scrolling body in points (default: the available height, but at least
+    /// eight rows).
     pub fn max_height(mut self, height: f32) -> Self {
         self.max_height = height.max(16.0);
         self
@@ -200,9 +203,12 @@ impl<'a> GlassTable<'a> {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let width = ui.available_width();
+            // Inside a container that grows with its contents there is no height available yet;
+            // show a useful number of rows there instead of a sliver.
+            let least = row_h * row_count.clamp(1, MIN_ROWS) as f32;
             let body_h = self
                 .max_height
-                .min((ui.available_height() - theme.density.height(32.0)).max(row_h));
+                .min((ui.available_height() - theme.density.height(32.0)).max(least));
             // A solid scroll bar takes room from the rows; keep the header aligned with them.
             let bar = if row_count as f32 * row_h > body_h {
                 ui.spacing().scroll.allocated_width()
@@ -222,6 +228,7 @@ impl<'a> GlassTable<'a> {
             egui::ScrollArea::vertical()
                 .id_salt(id)
                 .max_height(body_h)
+                .min_scrolled_height(body_h)
                 .auto_shrink([false, true])
                 .show_rows(ui, row_h, row_count, |ui, visible| {
                     ui.set_width(width - bar);
@@ -267,14 +274,6 @@ impl<'a> GlassTable<'a> {
         let (_, rect) = ui.allocate_space(vec2(ui.available_width(), row_h));
         // The row is added first so that widgets inside its cells sit on top of it.
         let response = ui.interact(rect, id.with(index), Sense::click());
-        response.widget_info(|| {
-            WidgetInfo::selected(
-                Role::Row,
-                ui.is_enabled(),
-                selected,
-                format!("Row {}", index + 1),
-            )
-        });
         if response.clicked() {
             // So the arrow keys continue from the row that was just clicked.
             response.request_focus();
@@ -295,7 +294,7 @@ impl<'a> GlassTable<'a> {
                 egui::Stroke::new(1.0, theme.neutrals.border),
             );
         }
-        add_row(&mut TableRow {
+        let mut row = TableRow {
             ui,
             theme,
             index,
@@ -303,7 +302,17 @@ impl<'a> GlassTable<'a> {
             columns: &self.columns,
             spans,
             next: 0,
-        });
+            name: String::new(),
+        };
+        add_row(&mut row);
+        // The cells are painted, not separate widgets: a screen reader gets them as the row's name.
+        let name = std::mem::take(&mut row.name);
+        let name = if name.is_empty() {
+            format!("Row {}", index + 1)
+        } else {
+            name
+        };
+        response.widget_info(|| WidgetInfo::selected(Role::Row, ui.is_enabled(), selected, &name));
         crate::focus::paint_focus_ring_inside(ui, &response, rect, 4.0);
         response
     }
@@ -483,6 +492,8 @@ pub struct TableRow<'u> {
     columns: &'u [TableColumn],
     spans: &'u [(f32, f32)],
     next: usize,
+    /// The text of the cells so far, for assistive technology.
+    name: String,
 }
 
 impl TableRow<'_> {
@@ -545,6 +556,10 @@ impl TableRow<'_> {
         let Some((rect, right)) = self.advance() else {
             return;
         };
+        if !self.name.is_empty() {
+            self.name.push_str(", ");
+        }
+        self.name.push_str(&text);
         let galley = elided(self.ui.painter(), text, font, color, rect.width());
         let x = if right {
             rect.right() - galley.size().x

@@ -170,6 +170,26 @@ fn choice_cards_are_radio_buttons() {
 }
 
 #[test]
+fn table_shows_its_rows_inside_a_container_that_grows() {
+    let mut h = harness(PrismTheme::prism_light(), None, |ui, picked| {
+        // What `ui.columns`, cards and nested columns do: start with no height at all.
+        let layout = egui::Layout::top_down(egui::Align::Min);
+        ui.allocate_ui_with_layout(vec2(300.0, 0.0), layout, |ui| {
+            let table = GlassTable::new("t")
+                .column(TableColumn::new("Name"))
+                .show(ui, 5, |row| row.text(format!("Row {}", row.index())));
+            if table.clicked.is_some() {
+                *picked = table.clicked;
+            }
+        });
+    });
+    h.run();
+    h.get_by_role_and_label(Role::Row, "Row 4").click();
+    h.run();
+    assert_eq!(*h.state(), Some(4));
+}
+
+#[test]
 fn palette_runs_the_best_match_from_the_keyboard() {
     let state = (CommandPalette::new(), None);
     let mut h = harness(PrismTheme::prism_dark(), state, |ui, (palette, ran)| {

@@ -216,7 +216,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         // via hardware ALPHA_BLENDING so underlying video stages/widgets shine through cleanly
         // while denser floating themes (such as light-mode modals/menus) preserve legibility.
         color = body_tint.rgb;
-        surface_alpha = clamp(body_tint.a * 1.35, 0.20, 0.82);
+        // Flat glass carries menus and dialogs over live text, so its film may get almost opaque;
+        // the beveled lens always keeps some of what is behind it.
+        let max_film = select(0.82, 0.985, card.flags.w == 1u);
+        surface_alpha = clamp(body_tint.a * 1.35, 0.20, max_film);
     } else if card.flags.x == 1u {
         // Dark mode glass: preserve vibrant backdrop light while keeping interior contrast crisp for white text.
         let transmitted = vibrant * hue_filter;

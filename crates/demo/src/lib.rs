@@ -7,6 +7,7 @@
 #![allow(missing_docs)]
 
 pub mod components;
+pub mod console;
 pub mod studio;
 pub use studio::{StudioApp, StudioPage};
 
