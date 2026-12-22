@@ -1,6 +1,6 @@
 [package]
 name = "egui-prismglass"
-description = "A modern design system and widget kit for egui: Inter typography, neutral tokens, Layered and all-glass materials, with opt-in real GPU backdrop blur (WGSL Dual-Kawase for wgpu, live grab-pass for glow)."
+description = "A design system and widget kit for egui: design tokens, three materials (layered, all glass, monochrome Spectrum), 30+ accessible components, and opt-in real GPU backdrop blur for wgpu and glow."
 readme = "../../README.md"
 version.workspace = true
 edition.workspace = true

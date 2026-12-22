@@ -2,9 +2,9 @@
 
 <div align="center">
 
-**A modern design system and widget kit for [`egui`](https://github.com/emilk/egui): calm, typographic interfaces with real GPU frosted glass where it counts.**
+**A design system and component kit for [`egui`](https://github.com/emilk/egui): tokens, themes, typography, motion and 30+ components that belong together.**
 
-Inter typography, a 12-step neutral ramp, one accent, hairline borders and real GPU backdrop blur (WGSL Dual-Kawase on `wgpu`, live grab-pass on `glow`), with a pure-`egui` fallback that works on **every** backend.
+Three materials share one API: calm **Layered** surfaces, real GPU **frosted glass**, and **Spectrum**, a monochrome language where color is only ever a signal. A pure-`egui` fallback works on **every** backend, and there is no `unsafe`.
 
 [![CI](https://github.com/kayoinreality/egui-prismglass/actions/workflows/ci.yml/badge.svg)](https://github.com/kayoinreality/egui-prismglass/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/v/egui-prismglass.svg)](https://crates.io/crates/egui-prismglass)
@@ -13,35 +13,42 @@ Inter typography, a 12-step neutral ramp, one accent, hairline borders and real 
 [![egui 0.37](https://img.shields.io/badge/egui-0.37.0-9CA7DE.svg)](https://crates.io/crates/egui/0.37.0)
 [![Live demo](https://img.shields.io/badge/demo-live%20in%20your%20browser-6E56CF.svg)](https://kayoinreality.github.io/egui-prismglass/)
 
-![Prism Dark — the Prism Studio demo](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/prism-dark.png)
+![Spectrum Dark — the live console in the Prism Studio demo](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/spectrum-dark.png)
+
+[Try it in your browser](https://kayoinreality.github.io/egui-prismglass/) · [Quick start](#quick-start) · [Components](#components) · [Design guide](docs/DESIGN.md) · [API docs](https://docs.rs/egui-prismglass)
 
 </div>
 
 ---
 
-## Prism presets
+## Three materials, one design system
 
-Four presets share one design language: **two polarities × two materials**. The material decides where glass is used.
+Six presets: each material in dark and light. Every component works in all of them, and switching is one line at run time.
 
-| **Prism Light** — Layered | **Prism Dark** — Layered |
+| **Layered**: solid content, glass only on what floats | **Spectrum**: black, white, and color as a signal |
 | :---: | :---: |
-| ![Prism Light](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/prism-light.png) | ![Prism Dark](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/prism-dark.png) |
-| **Prism Glass Light** — All glass | **Prism Glass Dark** — All glass |
-| ![Prism Glass Light](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/prism-glass-light.png) | ![Prism Glass Dark](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/prism-glass-dark.png) |
+| ![Prism Dark](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/prism-dark.png) | ![Spectrum Dark](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/spectrum-queue-dark.png) |
+| ![Prism Light](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/prism-light.png) | ![Spectrum Light](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/spectrum-light.png) |
+| **All glass**, dark | **All glass**, light |
+| ![Prism Glass Dark](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/prism-glass-dark.png) | ![Prism Glass Light](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/prism-glass-light.png) |
 
 - **Layered** (`SurfaceStyle::Layered`): content is solid and flat; frosted glass is reserved for layers that float: sidebars, popovers, menus and floating toolbars. Glass stays special, and content stays easy to read.
 - **All glass** (`SurfaceStyle::Frosted`): the same language with every container (panels, cards, sidebars) made of frosted glass over the backdrop. It is a more expressive option for kits, launchers and media apps.
+- **Spectrum** (`SurfaceStyle::Spectrum`): the language designed for the PrismCast streaming studio. Pure black or white, the text color as the accent, Geist and Geist Mono (feature `geist`), and six signal colors with one meaning each. The full spectrum appears only while something is on air.
 
-Both materials use the new **Aurora** backdrop (soft violet, blue, teal and pink light pools), the bundled **Inter** typeface (Regular / Medium / Semibold plus tabular figures) and every `AccentPalette`. Each accent is calibrated so white labels on accent buttons keep at least 4.5:1 contrast.
+Layered and All glass use the **Aurora** backdrop and the bundled **Inter** typeface. Every `AccentPalette` works in every material, calibrated so that labels on accent buttons keep at least 4.5:1 contrast. The [design guide](docs/DESIGN.md) explains how to choose, and the rules behind each one.
 
 ```rust
-use egui_prismglass::{PrismTheme, SurfaceStyle, AccentPalette};
+use egui_prismglass::{AccentPalette, Density, PrismTheme, SurfaceStyle};
 
 let theme = PrismTheme::prism_dark();                     // Layered, dark
 let theme = PrismTheme::prism_glass_light();              // All glass, light
+let theme = PrismTheme::spectrum_dark();                  // Spectrum, dark
 let theme = PrismTheme::prism_dark()
     .with_material(SurfaceStyle::Frosted)                 // switch material, keep the rest
-    .with_accent_palette(AccentPalette::Emerald);
+    .with_accent_palette(AccentPalette::Emerald)
+    .with_density(Density::Compact)                       // 28 pt controls
+    .with_reduced_motion(true);                           // no animation at all
 ```
 
 Without a GPU blur provider, glass falls back to a denser frosted film, so it stays legible on every backend:
@@ -62,9 +69,13 @@ cargo run -p demo
 cargo run -p demo --example glow_blur --no-default-features --features blur-glow
 ```
 
-**Prism Studio** is a realistic render-queue app: a glass sidebar, filters, a stats strip, a sortable job table, an inspector and a floating action bar, with menus, a confirmation modal and toasts. The **Components** page shows every v0.4 widget (text fields, menus and popovers, modal, toasts, kit components and the icon set). Its **Appearance** controls switch between Dark/Light, Layered/All glass and every accent palette. The sidebar's **Classic showcase** entry opens the original v0.2 demo.
+**Prism Studio** has three pages: a **render queue** (filters, a stats strip, a job table, an inspector, menus, a modal and toasts), a **live console** (meters, faders, a stage and the on-air spectrum) and **Components**, a gallery of every widget. The sidebar switches mode, material, accent, density and motion, and `Ctrl+K` opens the command palette. **Classic showcase** opens the original v0.2 demo.
 
-![Prism Studio — Components page](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/prism-components-dark.png)
+| Controls | Data |
+| :---: | :---: |
+| ![Controls](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/components-controls.png) | ![Data](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/components-data.png) |
+| **Overlays** | **Command palette** |
+| ![Overlays](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/components-overlays.png) | ![Command palette](https://raw.githubusercontent.com/kayoinreality/egui-prismglass/main/assets/prism-command-palette.png) |
 
 To build the web demo yourself:
 
@@ -84,15 +95,16 @@ cd crates/demo && trunk serve   # or: trunk build --release
 [dependencies]
 egui = "0.37.0"
 # `blur-wgpu` enables real GPU frosted glass on eframe's default wgpu backend:
-egui-prismglass = { version = "0.4.1", features = ["blur-wgpu"] }
+egui-prismglass = { version = "0.5", features = ["blur-wgpu"] }
 # Or `features = ["blur-glow"]` for eframe+glow, or no features for the pure-egui fallback.
+# Add "geist" to bundle the typeface of the Spectrum presets.
 ```
 
 ### 2. Install fonts and the blur provider once during setup (`eframe`)
 
 ```rust
 // Inside eframe::run_native(..., Box::new(|cc| { ... })):
-egui_prismglass::install_fonts(&cc.egui_ctx); // bundled Inter (feature `inter`, on by default)
+egui_prismglass::install_fonts(&cc.egui_ctx); // Inter (default), and Geist with `geist`
 
 #[cfg(feature = "blur-wgpu")]
 if let Some(render_state) = cc.wgpu_render_state.as_ref() {
@@ -138,24 +150,70 @@ fn render_ui(ui: &mut egui::Ui, state: &mut State) {
 }
 ```
 
-| Widget | Purpose | Since |
-| :--- | :--- | :---: |
-| `GlassCard`, `GlassPanel`, `GlassSidebar` | Containers whose material follows the theme (solid or glass) | 0.1 |
-| `paint_glass_surface_ui` | Paint a themed surface into any rect (docked regions, custom layouts) | 0.3 |
-| `GlassButton` | `primary` / `secondary` / `ghost` / `danger` (+ `accent`, `tint`, `pill`, `icon(Icon)`, `icon_only`) | 0.1 |
-| `GlassSegmented` | Tabs, filters and view modes, with `counts` or per-segment `optional_counts` | 0.3 |
-| `GlassToggle`, `GlassCheckbox`, `GlassSlider` | Switch, checkbox and slider with Inter readouts | 0.1 |
-| `GlassBadge` | Neutral status pill; color only in the status dot | 0.1 |
-| `GlassProgress` | Thin progress bar for jobs, uploads and quotas | 0.3 |
-| `SidebarItem` | Navigation row with built-in icons, or any `Icon` (`SidebarItem::with_icon`) | 0.1 |
-| `GlassTextField` | Single-line / multiline input: placeholder, leading icon, label, help, focus / error / disabled states, password | **0.4** |
-| `GlassModal` | Dialog over a scrim on `egui::Modal`: focus stays inside, `Esc` / scrim click close, title / body / footer actions | **0.4** |
-| `GlassToasts`, `Toast` | Queued notifications: success / warning / danger / info, auto-dismiss with a progress bar, stacking, hover to pause | **0.4** |
-| `GlassMenu`, `MenuItem`, `GlassPopover` | Dropdown and context menus (icons, shortcuts, separators, submenus) and popovers on `egui::Popup` | **0.4** |
-| `Icon`, `GlassIcon` | 65 vector icons painted on a 16 pt grid (no icon font), shared by every widget | **0.4** |
-| `GlassListRow`, `GlassChip`, `GlassKbd`, `GlassEmptyState`, `SectionHeader` | Kit components: selectable list row with marker, chip, key cap, empty state, tracked section header | **0.4** |
+## Components
 
-### Inputs, overlays and icons (v0.4)
+| | Components |
+| :--- | :--- |
+| **Containers** | `GlassCard`, `GlassPanel`, `GlassSidebar` with `SidebarItem`, `GlassGroup` (settings rows with dividers, hints and disclosure) |
+| **Actions** | `GlassButton` (`primary`, `secondary`, `ghost`, `danger`, `icon_only`), `GlassMenu` with `MenuItem` (dropdown, context, submenus), `CommandPalette` (fuzzy search, groups, shortcuts) |
+| **Choice** | `GlassTabs`, `GlassSegmented`, `GlassSelect`, `GlassChoiceCard`, `GlassToggle`, `GlassCheckbox` |
+| **Input** | `GlassTextField` (single and multiline, error, password), `GlassNumberField` (scrub, type, step), `GlassSlider` |
+| **Data** | `GlassTable` (sorting, selection, arrow keys, only visible rows laid out), `GlassListRow`, `GlassBadge`, `GlassChip`, `GlassProgress`, `GlassEmptyState`, `SectionHeader` |
+| **Feedback** | `GlassBanner`, `GlassToasts`, `GlassModal`, `GlassPopover`, `GlassTooltip` |
+| **Live & audio** | `LivePill`, `LiveBeam`, `SpectrumButton`, `GlassMeter` (dBFS, peak hold), `GlassFader` |
+| **Foundations** | `Icon` (65 vector icons), `GlassKbd`, `prism_font`, `paint_glass_surface_ui`, `paint_focus_ring`, `anim` (springs, tweens, reduced motion) |
+
+Not sure which one to use? See [Choosing a component](docs/DESIGN.md#choosing-a-component).
+
+### Settings, data and commands
+
+```rust
+use egui_prismglass::{
+    CommandPalette, GlassGroup, GlassSelect, GlassTable, GlassTabs, GlassToggle, Icon,
+    PaletteCommand, TableColumn,
+};
+
+struct App { tab: usize, encoder: usize, replay: bool, row: Option<usize>, palette: CommandPalette }
+
+fn ui(app: &mut App, ui: &mut egui::Ui, files: &[(String, u64)]) {
+    ui.add(GlassTabs::new(&mut app.tab, &["Output", "Files"]));
+
+    GlassGroup::new().title("Video").show(ui, |rows| {
+        rows.row("Encoder", |ui| {
+            ui.add(GlassSelect::new("encoder", &mut app.encoder, &["NVENC", "x264"]).width(140.0))
+        });
+        rows.row_with("Replay buffer", "Keeps the last 30 s.", |ui| {
+            ui.add(GlassToggle::new(&mut app.replay))
+        });
+    });
+
+    let table = GlassTable::new("files")
+        .column(TableColumn::new("Name").flex(2.0))
+        .column(TableColumn::new("MB").width(80.0).right())
+        .selected(app.row)
+        .show(ui, files.len(), |row| {
+            let (name, bytes) = &files[row.index()];
+            row.text(name);
+            row.number((bytes / 1_000_000).to_string());
+        });
+    app.row = table.clicked.or(app.row);
+
+    if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+        app.palette.toggle();
+    }
+    let commands = [
+        PaletteCommand::new("Toggle replay buffer").group("Video").icon(Icon::Clock),
+        PaletteCommand::new("Show files").group("Navigate").shortcut(["Ctrl", "2"]),
+    ];
+    match app.palette.show(ui.ctx(), &commands) {
+        Some(0) => app.replay = !app.replay,
+        Some(1) => app.tab = 1,
+        _ => {}
+    }
+}
+```
+
+### Inputs, overlays and icons
 
 ```rust
 use egui_prismglass::{
@@ -233,6 +291,7 @@ The original 3D Liquid Glass and Neumorphic presets ship unchanged (`Frost`, `On
 | Feature | Default | Description |
 | :--- | :---: | :--- |
 | `inter` | Yes | Bundles the Inter typeface (SIL OFL 1.1, ~0.9 MB) used by the Prism presets; install with `install_fonts(ctx)` |
+| `geist` | No | Bundles Geist and Geist Mono (SIL OFL 1.1, ~0.4 MB) used by the Spectrum presets; without it they are set in Inter |
 | *(no blur feature)* | — | Zero-dependency fallback renderer with frosted film, micro-grain, shadows and hairlines |
 | `blur-wgpu` | No | Pure-WGSL 4-level linear Dual-Kawase blur + Apple Liquid Glass optics on `wgpu 30` / `egui-wgpu 0.37.0` |
 | `blur-glow` | No | Live-framebuffer OpenGL 3.3 / GLES 3.0 / WebGL 2.0 grab-pass blur on `glow 0.17` / `egui_glow 0.37.0` |
@@ -244,11 +303,17 @@ The original 3D Liquid Glass and Neumorphic presets ship unchanged (`Frost`, `On
 
 `egui-prismglass` pins its `egui` version explicitly and documents every supported pairing below:
 
-**Upgrading from 0.3 to 0.4** is source-compatible for typical code. The only signature change is `GlassButton::icon`, which now takes `impl Into<ButtonIcon>` instead of `impl Into<String>`: `&str` and `String` (and the new `Icon`) work as before, but other `Into<String>` types (e.g. `Cow<str>`, `Box<str>`) need `.to_string()` first. Everything else is additive. The library also builds for `wasm32-unknown-unknown` (checked in CI).
+**Upgrading from 0.4 to 0.5**: calls to widgets and presets compile as before. You only need changes if you
+
+- build `PrismTheme` or `GlassSurfaceTokens` field by field (new fields: `typeface`, `density`, `motion`, `spectrum`; `edge`). Start from a preset and use `..` instead;
+- `match` on `SurfaceStyle` or `PrismPreset` without a wildcard (new variants: `Spectrum`; `SpectrumDark`, `SpectrumLight`).
+
+The Prism presets look different (see the [changelog](CHANGELOG.md)). The classic presets are unchanged. Themes saved with `serde` by 0.4 still load. The library also builds for `wasm32-unknown-unknown` (checked in CI).
 
 | `egui-prismglass` | `egui` / `eframe` | `wgpu` / `glow` | MSRV | Status |
 | :---: | :---: | :---: | :---: | :---: |
-| `0.4.x` | `0.37.0` | `wgpu 30.0` / `glow 0.17` | `1.95` | Supported (current) |
+| `0.5.x` | `0.37.0` | `wgpu 30.0` / `glow 0.17` | `1.95` | Supported (current) |
+| `0.4.x` | `0.37.0` | `wgpu 30.0` / `glow 0.17` | `1.95` | Maintenance |
 | `0.3.x` | `0.37.0` | `wgpu 30.0` / `glow 0.17` | `1.95` | Maintenance |
 | `0.2.x` | `0.37.0` | `wgpu 30.0` / `glow 0.17` | `1.95` | Maintenance |
 | `0.1.x` | `0.37.0` | — (fallback only) | `1.95` | Maintenance |
@@ -264,6 +329,7 @@ The original 3D Liquid Glass and Neumorphic presets ship unchanged (`Frost`, `On
 | Domain | Verified Invariants (`visual_regression.rs`) |
 | :--- | :--- |
 | **Golden Snapshots & Determinism** | Bit-exact frame determinism + 11 golden PNG baselines (`Glacial`, `Onyx`, `Frost`, `Tinted Pills`, `Minimal Light`, `Minimal Dark`, `Prism Dark (Layered)`, `Prism Glass Light (All glass)`, and the v0.4 widgets: controls in Prism Dark / Light, overlays in Prism Glass Dark) with `PRISMGLASS_UPDATE_SNAPSHOTS=1` refresh workflow |
+| **Components & Behavior** (`components.rs`, `behavior.rs`) | 8 golden boards at 2x (controls, live console, palette) across Prism and Spectrum; keyboard and pointer behavior through AccessKit; every preset at every density; WCAG AA text contrast in every Prism and Spectrum preset |
 | **v0.4 Widgets** | Text fields in every state, kit components and icons, an open menu with a submenu row, a modal over its scrim (scrim dims the screen) and a stack of toasts with progress bars |
 | **Prism Materials** | Layered content cards stay opaque and identical over any backdrop; All-glass cards pick up the backdrop beneath them |
 | **Clipping & Rounding** | Zero pixel bleed outside `ui.set_clip_rect(...)` / `ScrollArea`; analytic SDF corner masking at `0 pt`, `24 pt`, and `999 pt` clamped pill |
@@ -305,7 +371,8 @@ cargo run --release -p egui-prismglass --features blur-wgpu --example gpu_benchm
 - [x] **v0.2.0**: Real GPU backdrop blur & Apple Liquid Glass rendering (`blur-wgpu` WGSL Dual-Kawase + SDF bevel refraction/dispersion/vibrancy, `blur-glow` live OpenGL grab-pass, optical material tokens, 3 procedural studio scenes, upgraded fallback micro-grain & dual shadows).
 - [x] **v0.3.0**: Prism design language: four Prism presets (Layered & All glass, dark & light), bundled Inter typography, Aurora backdrop, `GlassSegmented`, `GlassProgress`, `GlassCheckbox`, a `danger` button and the Prism Studio demo.
 - [x] **v0.4.0**: `GlassTextField`, `GlassModal`, `GlassToasts`, `GlassMenu` / `GlassPopover` on `egui::Popup`, the shared `Icon` set (ported from PrismCast Studio), kit components (`GlassListRow`, `GlassChip`, `GlassKbd`, `GlassEmptyState`, `SectionHeader`), `GlassSegmented::optional_counts`, and the live WebAssembly demo on GitHub Pages.
-- [ ] **Next**: `GlassTabs`, `GlassSelect` / combo box, tooltips, a command palette, data table helpers, and GPU backdrop blur on the web (WebGPU).
+- [x] **v0.5.0**: the Spectrum design language, density / motion / signal-color tokens, visible keyboard focus, reduced motion, 14 new components (tabs, select, number field, choice card, table, group, command palette, banner, tooltip, meter, fader, live pill, live beam and spectrum button), the live console demo and a [design guide](docs/DESIGN.md).
+- [ ] **Next**: date and color pickers, a tree view, resizable split panes, and GPU backdrop blur on the web (WebGPU).
 
 ---
 
@@ -318,3 +385,5 @@ Contributions are warmly welcomed! See [CONTRIBUTING.md](CONTRIBUTING.md) for lo
 Licensed under the [MIT License](LICENSE).
 
 The bundled [Inter](https://rsms.me/inter/) typeface (`crates/egui-prismglass/fonts/`, feature `inter`) is © The Inter Project Authors and licensed under the [SIL Open Font License 1.1](crates/egui-prismglass/fonts/OFL.txt). `InterTabularDigits.ttf` is a subset of Inter with its tabular figures (`tnum`) mapped as the default digits.
+
+The bundled [Geist](https://vercel.com/font) and Geist Mono typefaces (feature `geist`) are © The Geist Project Authors and licensed under the [SIL Open Font License 1.1](crates/egui-prismglass/fonts/OFL-Geist.txt).

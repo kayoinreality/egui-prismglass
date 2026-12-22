@@ -156,8 +156,8 @@ impl PrismTheme {
                 text_muted: Color32::from_rgb(104, 104, 115),
                 accent: accent.prism(false),
                 accent_warm: accent.companion(false),
-                success: Color32::from_rgb(24, 160, 88),
-                warning: Color32::from_rgb(194, 122, 0),
+                success: Color32::from_rgb(20, 128, 70),
+                warning: Color32::from_rgb(158, 96, 0),
                 danger: Color32::from_rgb(220, 38, 38),
             }
         };

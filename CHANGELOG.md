@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.5.0]
+
+### Added
+- **Spectrum**, a third material and two presets (`PrismTheme::spectrum_dark` / `spectrum_light`, `SurfaceStyle::Spectrum`, `PrismPreset::SPECTRUM`): the monochrome design language of PrismCast. Absolute black or white, the text color as the accent, flat ink steps instead of shadows, and color reserved for signals.
+- **Feature `geist`**: bundles Geist and Geist Mono for the Spectrum presets (`Typeface`, `PrismTheme::with_typeface`, `prism_mono_font`).
+- **Design tokens**: `Density` (compact, comfortable, spacious), `MotionTokens` with a reduced-motion switch, `SpectrumTokens` (six signal colors), `EdgeStyle`, and the helpers `contrast_ratio` and `readable_ink`.
+- **Navigation and commands**: `GlassTabs`, `CommandPalette` with `PaletteCommand` and `fuzzy_match`.
+- **Input**: `GlassSelect`, `GlassNumberField`, `GlassChoiceCard`.
+- **Data and settings**: `GlassTable` (sorting, selection, keyboard, only visible rows are laid out) and `GlassGroup` (settings rows with hints and disclosure).
+- **Feedback**: `GlassBanner`, `GlassTooltip`.
+- **Live and audio**: `LivePill`, `LiveBeam`, `SpectrumButton`, `GlassMeter` (dBFS with peak hold), `GlassFader`.
+- **Keyboard focus**: `focus_visible`, `paint_focus_ring` and `paint_focus_ring_inside`. Every component shows a focus ring for keyboard users only.
+- **Painters**: `paint_spectrum_rect`, `paint_spectrum_stroke`, `paint_gradient_rect`, `paint_dock_edge`, and `GlassSurfaceTokens::docked`.
+- **Animation**: `animate_presence`, `animate_loop`, `reduced_motion`.
+- [`docs/DESIGN.md`](docs/DESIGN.md): principles, tokens, and when to use which component.
+- Demo: a live console page, a tabbed gallery of every component, a command palette (`Ctrl+K`), and density and motion settings.
+- Tests: golden boards for the new components, keyboard and pointer behavior tests, and WCAG AA contrast checks for every Prism and Spectrum preset.
+
+### Changed
+- **The Prism presets look different.** Glass has an even hairline edge instead of a bright bevel, shadows no longer darken the glass that casts them, the Aurora backdrop is calmer, floating layers are dense enough that text below them does not show through, slider rails line up with their labels, and controls share one height. The classic presets are unchanged.
+- Muted, success and warning colors in the light Prism presets are darker, to reach 4.5:1 contrast as text.
+- **Breaking:** new public fields on `PrismTheme` (`typeface`, `density`, `motion`, `spectrum`) and `GlassSurfaceTokens` (`edge`); new variants `SurfaceStyle::Spectrum`, `PrismPreset::SpectrumDark` and `PrismPreset::SpectrumLight`; `PrismPreset::ALL` has 11 entries. Themes saved by 0.4 still deserialize.
+
+### Fixed
+- `GlassCard::interactive` and the close button of a toast show keyboard focus, and `GlassCard::accessible_label` names such a card for screen readers.
+- egui's scroll fade no longer paints a square patch over the rounded corners of glass panes.
+
 ## [0.4.1] - 2026-11-30
 
 ### Added

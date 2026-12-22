@@ -486,6 +486,7 @@ fn paint_toast(ui: &mut Ui, toast: &Toast, theme: &PrismTheme, width: f32) -> bo
                     Rect::from_center_size(rect.center(), Vec2::splat(10.0)),
                     c,
                 );
+                crate::focus::paint_focus_ring(ui, &response, rect, 4.0);
                 close = response.clicked();
             }
         });

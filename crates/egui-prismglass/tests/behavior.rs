@@ -10,7 +10,7 @@ use egui::{Color32, Key, Ui, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use egui_prismglass::{
-    AccentPalette, CommandPalette, Density, GlassBanner, GlassButton, GlassCheckbox,
+    AccentPalette, CommandPalette, Density, GlassBanner, GlassButton, GlassCard, GlassCheckbox,
     GlassChoiceCard, GlassFader, GlassGroup, GlassMeter, GlassNumberField, GlassProgress,
     GlassSegmented, GlassSelect, GlassSlider, GlassTable, GlassTabs, GlassToggle, LiveBeam,
     LivePill, LiveState, PaletteCommand, PrismContextExt, PrismPreset, PrismTheme, SpectrumButton,
@@ -190,6 +190,24 @@ fn table_shows_its_rows_inside_a_container_that_grows() {
 }
 
 #[test]
+fn an_interactive_card_is_a_button_for_the_keyboard() {
+    let mut h = harness(PrismTheme::prism_dark(), false, |ui, opened| {
+        let card = GlassCard::new()
+            .interactive(true)
+            .accessible_label("Open project")
+            .show(ui, |ui| ui.label("Coastline"));
+        *opened |= card.response.clicked();
+    });
+    h.run();
+    h.get_by_role_and_label(Role::Button, "Open project")
+        .focus();
+    h.run();
+    h.key_press(Key::Enter);
+    h.run();
+    assert!(*h.state());
+}
+
+#[test]
 fn palette_runs_the_best_match_from_the_keyboard() {
     let state = (CommandPalette::new(), None);
     let mut h = harness(PrismTheme::prism_dark(), state, |ui, (palette, ran)| {
@@ -285,10 +303,11 @@ fn text_and_controls_meet_wcag_aa() {
             ("success", p.success),
             ("warning", p.warning),
             ("danger", p.danger),
-            ("focus ring", theme.focus_color()),
         ] {
-            check(name, color, surface, 3.0);
+            // Status colors are also text: field errors, deltas, table cells.
+            check(name, color, surface, 4.5);
         }
+        check("focus ring", theme.focus_color(), surface, 3.0);
         for accent in AccentPalette::ALL {
             let theme = theme.clone().with_accent_palette(accent);
             check(
