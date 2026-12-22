@@ -688,7 +688,7 @@ mod tests {
         assert_eq!(titles("capture"), ["Start recording"]);
         assert_eq!(titles("stream rest"), ["Restart encoder"]);
         assert_eq!(titles("audio mute"), ["Mute microphone"]);
-        assert!(titles("nothing like this").is_empty());
+        assert_eq!(titles("nothing like this"), [""; 0]);
     }
 
     fn frame(
